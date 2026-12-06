@@ -22,7 +22,7 @@ class AuthUser {
 }
 
 /// Handles Google Sign-In on Android (via google_sign_in plugin) and
-/// Linux (via googleapis_auth browser OAuth), then exchanges the Google
+/// desktop (via googleapis_auth browser OAuth), then exchanges the Google
 /// ID token for a Firebase ID token via the Firebase Auth REST API.
 class AuthService {
   // Firebase project values come from --dart-define at build time.
@@ -30,11 +30,11 @@ class AuthService {
     'FIREBASE_API_KEY',
     defaultValue: '',
   );
-  static const _linuxClientId = String.fromEnvironment(
+  static const _desktopClientId = String.fromEnvironment(
     'GOOGLE_DESKTOP_CLIENT_ID',
     defaultValue: '',
   );
-  static const _linuxClientSecret = String.fromEnvironment(
+  static const _desktopClientSecret = String.fromEnvironment(
     'GOOGLE_DESKTOP_CLIENT_SECRET',
     defaultValue: '',
   );
@@ -255,9 +255,9 @@ class AuthService {
   }
 
   Future<Map<String, String>?> _signInDesktop() async {
-    if (_linuxClientId.isEmpty || _linuxClientSecret.isEmpty) return null;
+    if (_desktopClientId.isEmpty || _desktopClientSecret.isEmpty) return null;
 
-    final clientId = ClientId(_linuxClientId, _linuxClientSecret);
+    final clientId = ClientId(_desktopClientId, _desktopClientSecret);
     final scopes = ['email', 'profile', 'openid'];
 
     try {

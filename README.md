@@ -16,14 +16,16 @@
 
 ## Quick Start
 
-**Prerequisites:** [Flutter SDK and Linux dependencies](#prerequisites) must be installed first.
+**Prerequisites:** Install the [Flutter SDK](#prerequisites) and the platform-specific desktop or Android tools you need.
 
 ```bash
 flutter pub get
-./dev.sh            # Linux desktop (default)
-./dev.sh chrome     # Web
+./dev.sh            # Linux desktop (Bash)
+./dev.sh chrome     # Web from Bash
 flutter test
 ```
+
+In Windows PowerShell, use `./dev.ps1` for desktop or `./dev.ps1 chrome` for web. Press `r` in the Flutter terminal for hot reload.
 
 ## Features
 
@@ -38,26 +40,29 @@ flutter test
 - **Cloud sync** — optional Google Sign-In to sync tasks across devices via Firestore
 - **Export / import** — back up your data anytime, restore on any device
 - **Dark mode** — easy on the eyes, with colorful task cards
-- **Supported platforms:** Android, Web
+- **Supported platforms:** Android, Web, Linux desktop, Windows desktop
 
 ## Setup
 
 ### Prerequisites
 
-1. **Flutter SDK**
-   ```bash
-   git clone --depth 1 --branch stable https://github.com/flutter/flutter.git ~/flutter
-   echo 'export PATH="$HOME/flutter/bin:$PATH"' >> ~/.bashrc
-   # If you use zsh, replace ~/.bashrc with ~/.zshrc in both lines.
-   source ~/.bashrc
-   ```
+1. **Flutter SDK** — Install Flutter for your operating system using the [official installation guide](https://docs.flutter.dev/get-started/install). Put `flutter` and `dart` on `PATH`, then verify with `flutter doctor`.
 
-2. **Linux desktop dependencies** (Ubuntu/Debian)
+2. **Windows desktop** (optional)
+   Install Visual Studio 2022 with the **Desktop development with C++** workload, including a Windows SDK and CMake tools. Enable Windows desktop support and generate the runner if it is not already present:
+   ```powershell
+   flutter config --enable-windows-desktop
+   flutter create --platforms=windows .
+   flutter pub get
+   ```
+   Run `./dev.ps1` from PowerShell. The app opens OAuth links in your default browser and saves desktop backups under your profile's `Downloads` folder.
+
+3. **Linux desktop dependencies** (Ubuntu/Debian, optional)
    ```bash
    sudo apt install -y clang ninja-build lld libsqlite3-dev libsecret-1-dev inotify-tools
    ```
 
-3. **Android build dependencies** (optional, for APK builds)
+4. **Android build dependencies** (optional, for APK builds)
    ```bash
    sudo apt install -y openjdk-17-jdk lib32stdc++6 lib32z1
    ```
@@ -111,7 +116,7 @@ Cloud sync lets you keep tasks in sync across your phone and desktop via Google 
 - Click **Enable**
 - The `google_sign_in` web plugin uses this API to fetch profile info during sign-in
 
-#### 6. Create Desktop OAuth Client (for Linux)
+#### 6. Create Desktop OAuth Client (for Linux and Windows)
 
 - Go to [Google Cloud Console → Credentials](https://console.cloud.google.com/apis/credentials) (same project)
 - **Create Credentials** → **OAuth client ID** → Application type: **Desktop app**
@@ -145,7 +150,7 @@ GOOGLE_DESKTOP_CLIENT_SECRET=<your Desktop OAuth Client Secret>
 
 The API key and project ID are in **Firebase Console → Project settings → General**. The desktop client ID/secret are from step 5.
 
-`./dev.sh` automatically reads `.env` and passes the values as `--dart-define` flags. For Android builds, pass them manually:
+`./dev.sh` and `./dev.ps1` read `.env` and pass the values as `--dart-define` flags. For Android builds, pass them manually:
 
 ```bash
 flutter build apk --debug \
@@ -167,7 +172,7 @@ flutter pub get
 ./dev.sh
 ```
 
-This starts the app on Linux desktop and watches `lib/` for `.dart` file changes, triggering hot reload automatically — no need to press anything. If a `.env` file exists, Firebase config is passed automatically.
+On Linux, this starts the app and watches `lib/` for `.dart` file changes, triggering hot reload automatically. On Windows, run `./dev.ps1`; press `r` in the Flutter terminal for hot reload. Both scripts load Firebase configuration and optional `.env` values.
 
 To run in Chrome:
 
@@ -337,3 +342,48 @@ flutter symbolize -i stacktrace.txt -d symbols/
 ```
 
 See [docs/PERFORMANCE.md](docs/PERFORMANCE.md) for details on database optimizations and performance considerations.
+# Setup notes from Windows development
+
+The steps below were used to get the Windows development environment running: the Flutter SDK was upgraded to meet the Dart constraint, the Windows runner was generated, and Developer Mode was enabled for plugin symlinks.
+
+## Flutter and Dart version
+
+The project requires Dart `^3.11.0` (Dart 3.11 or later). If `flutter pub get` reports that Dart 3.0.6 is installed, update the Flutter SDK that provides Dart. In this Windows setup, PowerShell resolved both commands from `E:\flutter\bin`.
+
+For a Git-based Flutter installation, run:
+
+```powershell
+E:\flutter\bin\flutter.bat channel stable
+E:\flutter\bin\flutter.bat upgrade
+E:\flutter\bin\flutter.bat --version
+```
+
+Confirm the output reports Dart 3.11.0 or later, then run `flutter pub get` from the project directory. If the Flutter upgrade fails because the SDK folder is not a Git checkout, install a newer Flutter SDK and update PATH to point to it.
+
+To check which installations PowerShell finds:
+
+```powershell
+Get-Command flutter,dart -ErrorAction SilentlyContinue | Select-Object Name,Source
+where.exe flutter
+where.exe dart
+```
+
+## Windows desktop runner
+
+If Flutter reports that no Windows desktop project is configured, generate the Windows runner once from the project directory:
+
+```powershell
+flutter create --platforms=windows .
+```
+
+Then run the app with `flutter run -d windows`. Windows desktop development also requires Flutter's Windows desktop support and Visual Studio with the **Desktop development with C++** workload. For web, run `flutter run -d chrome` instead.
+
+## Windows plugin symlink support
+
+If a Windows build fails with `Building with plugins requires symlink support`, enable Windows Developer Mode. From PowerShell, open the relevant Settings page with:
+
+```powershell
+start ms-settings:developers
+```
+
+Turn on **Developer Mode**, then rerun `./dev.ps1` (or `flutter run -d windows`).
