@@ -46,8 +46,8 @@ FilePickerResult _picked(String? path) => FilePickerResult([
       PlatformFile(path: path, name: 'backup.db', size: 0),
     ]);
 
-/// A [File] that sends copies aimed at `$HOME/Downloads` to [downloadsDir],
-/// so the Linux export branch never writes into the real home directory.
+/// A [File] that redirects copies aimed at the user's Downloads folder,
+/// so desktop export tests never write into the real home directory.
 class _RedirectingFile implements File {
   _RedirectingFile(this.path, this.downloadsDir);
 
@@ -66,7 +66,8 @@ class _RedirectingFile implements File {
 
   @override
   Future<File> copy(String newPath) {
-    final realDownloads = p.join(Platform.environment['HOME'] ?? '.', 'Downloads');
+    final homeVariable = Platform.isWindows ? 'USERPROFILE' : 'HOME';
+    final realDownloads = p.join(Platform.environment[homeVariable] ?? '.', 'Downloads');
     final target = p.isWithin(realDownloads, newPath)
         ? p.join(downloadsDir, p.relative(newPath, from: realDownloads))
         : newPath;

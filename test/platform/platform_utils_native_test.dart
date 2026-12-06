@@ -15,8 +15,9 @@ void main() {
       expect(platform.isAndroidPlatform, false);
     });
 
-    test('homeDirectory returns HOME env var', () {
-      expect(platform.homeDirectory, Platform.environment['HOME'] ?? '.');
+    test('homeDirectory returns the current platform home env var', () {
+      final homeVariable = Platform.isWindows ? 'USERPROFILE' : 'HOME';
+      expect(platform.homeDirectory, Platform.environment[homeVariable] ?? '.');
       expect(platform.homeDirectory, isNotEmpty);
     });
   });

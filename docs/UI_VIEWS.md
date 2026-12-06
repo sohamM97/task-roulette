@@ -4,7 +4,7 @@ Reference for manual test instructions. Use these names consistently.
 
 ## Navigation
 
-- **Bottom nav bar** — 3 tabs: "Starred", "Today", "All Tasks". Swiping also switches tabs. **Starred is the default landing tab** (leftmost).
+- **Bottom nav bar** — 4 tabs: "Starred", "Today", "All Tasks", "Stats". Swiping also switches tabs. **Starred is the default landing tab** (leftmost).
 
 ## Tabs
 
@@ -61,6 +61,12 @@ Reference for manual test instructions. Use these names consistently.
 - **"Worked on today" button** — outlined button that replaces "Done today" after marking. Acts as undo for the worked-on status. Because marking navigated you away, this state is only visible after **re-entering** the task's detail view; tapping it un-marks **in place** and leaves you in the leaf detail view (no navigation), so you return to the parent with the back arrow.
 - **Flare FAB** (`Icons.flare`) — bottom-right FAB on non-leaf views. Triggers the **spotlight** random pick animation. At root it never picks an Inbox task, since those sit in the Inbox section rather than the grid. With nothing eligible it shows a "No tasks to spin" snackbar.
 - **Spotlight overlay** — dims all task cards and spotlights (glow + scale-up) a randomly picked task. Tapping the spotlighted card navigates into it. The FAB column changes during spotlight: "Spin Again" (flare, rerolls), "Open" (`open_in_new`, navigates into task), "Spin Deeper" (`keyboard_double_arrow_down`, shown if task has children — navigates in and auto-spotlights a child). Tapping the dim backdrop dismisses. Back button dismisses.
+
+### Stats tab
+
+- The rank card shows your current title, total XP, and progress toward the next rank.
+- The activity chart shows task completions for the current week. The streak cards show current and best streaks.
+- The first visit opens **Choose Your Path**. Pick Warrior, Adventurer, or Mage to set your rank titles. Use **Change class** in the app bar to switch paths later.
 
 ## Dialogs
 

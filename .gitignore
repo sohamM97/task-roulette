@@ -59,4 +59,5 @@ devtools_options.yaml
 # Unused platform folders (can regenerate with: flutter create --platforms=<platform> .)
 /ios/
 /macos/
-/windows/
+# Widget Preview related
+.widget_preview/

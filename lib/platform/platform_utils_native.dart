@@ -28,7 +28,12 @@ Future<int> fileSize(String path) async => File(path).length();
 Future<Uint8List> readFileBytes(String path) async => File(path).readAsBytes();
 
 Future<void> openUrlExternally(String url) async {
-  await Process.start('xdg-open', [url]);
+  if (Platform.isWindows) {
+    await Process.start('rundll32', ['url.dll,FileProtocolHandler', url]);
+  } else {
+    await Process.start('xdg-open', [url]);
+  }
 }
 
-String get homeDirectory => Platform.environment['HOME'] ?? '.';
+String get homeDirectory =>
+    Platform.environment[Platform.isWindows ? 'USERPROFILE' : 'HOME'] ?? '.';

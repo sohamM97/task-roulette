@@ -43,7 +43,7 @@ class BackupService {
       }
       return;
     } else {
-      // Linux desktop: copy to ~/Downloads
+      // Desktop: copy to the current user's Downloads folder.
       final home = platform.homeDirectory;
       final destPath = p.join(home, 'Downloads', fileName);
       await platform.copyFile(dbPath, destPath);
