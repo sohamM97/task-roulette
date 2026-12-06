@@ -16,20 +16,25 @@ class StatsScreenState extends State<StatsScreen>
   @override
   bool get wantKeepAlive => true;
 
-  @override
-  void initState() {
-    super.initState();
-    // Show class picker on first visit if not chosen yet
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final provider = context.read<ProgressionProvider>();
-      if (!provider.classChosen) {
-        _showClassPicker();
-      }
-    });
-  }
+  bool _offeredClassPicker = false;
+  int? _celebratedTier;
 
-  void refresh() {
-    context.read<ProgressionProvider>().refresh();
+  Future<void> onVisit({required bool Function() isVisible}) async {
+    final provider = context.read<ProgressionProvider>();
+    await provider.refresh();
+    if (!mounted || !isVisible()) return;
+
+    final tier = await provider.takeUncelebratedTier(
+      isVisible: () => mounted && isVisible(),
+    );
+    if (!mounted || !isVisible()) return;
+    setState(() => _celebratedTier = tier);
+
+    if (_offeredClassPicker) return;
+    _offeredClassPicker = true;
+    if (!context.read<ProgressionProvider>().classChosen) {
+      _showClassPicker();
+    }
   }
 
   @override
@@ -60,6 +65,15 @@ class StatsScreenState extends State<StatsScreen>
           return ListView(
             padding: const EdgeInsets.all(16),
             children: [
+              if (_celebratedTier == provider.tierIndex)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                  child: Text(
+                    'Congratulations! You reached ${provider.rankTitle}!',
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.headlineSmall,
+                  ),
+                ),
               _RankCard(provider: provider),
               const SizedBox(height: 16),
               _WeeklyActivityCard(provider: provider),
@@ -175,7 +189,7 @@ class _WeeklyActivityCard extends StatelessWidget {
   const _WeeklyActivityCard({required this.provider});
   final ProgressionProvider provider;
 
-  static const _dayLabels = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+  static const _dayLabels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
   @override
   Widget build(BuildContext context) {
@@ -197,6 +211,10 @@ class _WeeklyActivityCard extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 4),
+            Text(
+              '${completions[today]} completed today',
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
             Text(
               'Active ${provider.weekActiveDays} of 7 days',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -244,11 +262,14 @@ class _WeeklyActivityCard extends StatelessWidget {
                             ),
                           ),
                           const SizedBox(height: 8),
-                          Text(
-                            _dayLabels[i],
-                            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                              fontWeight: isToday ? FontWeight.bold : null,
-                              color: isToday ? colorScheme.primary : null,
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              isToday ? 'Today' : _dayLabels[i],
+                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                fontWeight: isToday ? FontWeight.bold : null,
+                                color: isToday ? colorScheme.primary : null,
+                              ),
                             ),
                           ),
                         ],

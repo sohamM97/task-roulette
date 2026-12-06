@@ -34,6 +34,7 @@ class ProgressionProvider extends ChangeNotifier {
 
   static const _rankClassKey = 'progression_rank_class';
   static const _backfillDoneKey = 'progression_backfill_done';
+  static const _celebratedTierKey = 'progression_celebrated_tier';
 
   /// Whether the user has chosen a class yet (false = show class picker).
   bool _classChosen = false;
@@ -90,6 +91,16 @@ class ProgressionProvider extends ChangeNotifier {
     _weekActiveDays = await _db.getWeekActiveDays(monday);
 
     notifyListeners();
+  }
+
+  Future<int?> takeUncelebratedTier({required bool Function() isVisible}) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!isVisible() || _tierIndex <= (prefs.getInt(_celebratedTierKey) ?? 0)) {
+      return null;
+    }
+    final tier = _tierIndex;
+    await prefs.setInt(_celebratedTierKey, tier);
+    return tier;
   }
 
   /// Sets the user's chosen class and persists it.

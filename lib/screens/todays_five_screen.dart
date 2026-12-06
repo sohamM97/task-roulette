@@ -797,7 +797,7 @@ class TodaysFiveScreenState extends State<TodaysFiveScreen>
 
   Future<void> _stopWorking(Task task) async {
     final provider = context.read<TaskProvider>();
-    await provider.unstartTask(task.id!);
+    await provider.unstartTask(task.id!, revokeStartXp: true);
     await _refreshTaskSnapshot(task.id!);
     if (!mounted) return;
     setState(() {});

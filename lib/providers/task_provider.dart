@@ -634,7 +634,13 @@ class TaskProvider extends ChangeNotifier {
   }
 
   /// Un-starts a task (removes in-progress state).
-  Future<void> unstartTask(int taskId) async {
+  Future<void> unstartTask(int taskId, {bool revokeStartXp = false}) async {
+    if (revokeStartXp) {
+      final startedAt = (await _db.getTaskById(taskId))?.startedAt;
+      if (startedAt != null) {
+        await _db.deleteStartXpForTask(taskId, startedAt);
+      }
+    }
     await _db.unstartTask(taskId);
     if (_currentParent?.id == taskId) {
       _currentParent = _currentParent!.copyWith(startedAt: () => null);

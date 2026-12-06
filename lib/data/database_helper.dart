@@ -3691,6 +3691,25 @@ class DatabaseHelper {
         [taskId, eventType, date]);
   }
 
+  Future<int> deleteStartXpForTask(int taskId, int startedAt) {
+    final date = _dateKeyFromEpoch(startedAt);
+    // Start and completion can share bonus rows on the same day.
+    return _deleteXpEventsAndQueue('''
+      task_id = ? AND date = ? AND (
+        event_type = ? OR (
+          event_type IN (?, ?) AND NOT EXISTS (
+            SELECT 1 FROM xp_events
+            WHERE task_id = ? AND date = ? AND event_type IN (?, ?)
+          )
+        )
+      )
+    ''', [
+      taskId, date, XpEventType.taskStarted,
+      XpEventType.todaysFiveBonus, XpEventType.highPriorityBonus,
+      taskId, date, XpEventType.workedOn, XpEventType.taskComplete,
+    ]);
+  }
+
   /// Deletes all XP bonus events for a task on a given date (all bonus types).
   Future<int> deleteXpBonusesForTask(int taskId, String date) {
     return _deleteXpEventsAndQueue(

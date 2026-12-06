@@ -4,7 +4,7 @@ Reference for manual test instructions. Use these names consistently.
 
 ## Navigation
 
-- **Bottom nav bar** — 4 tabs: "Starred", "Today", "All Tasks", "Stats". Swiping also switches tabs. **Starred is the default landing tab** (leftmost).
+- **Bottom nav bar** — 4 tabs: "Starred", "Stats", "All Tasks", "Today". Swiping also switches tabs. **Starred is the default landing tab** (leftmost).
 
 ## Tabs
 
@@ -65,7 +65,12 @@ Reference for manual test instructions. Use these names consistently.
 ### Stats tab
 
 - The rank card shows your current title, total XP, and progress toward the next rank.
-- The activity chart shows task completions for the current week. The streak cards show current and best streaks.
+- The next visit after reaching a higher rank shows a centered congratulations message directly on the page above the rank card. Each rank is celebrated once per device.
+- **This Week** shows today's completion count above the chart. Bars run from Monday through Sunday with abbreviated weekday labels, and the current day is highlighted and labeled **Today**. The streak cards show current and best streaks.
+- **XP check for In progress** — Starting a task earns 5 XP. Using **In progress** from Today's 5 adds 5 XP, and high priority adds another 5 XP. A normal-priority task started from Today's 5 earns 10 XP, and a high-priority task earns 15 XP. The same start award is counted once per task per day.
+- **XP check for Today → Done today** — Leave another pinned task unfinished to exclude the all-complete bonus. A normal-priority task that is already started earns 15 XP (10 for Done today and 5 for Today's 5). A task that has never been started earns another 5 XP because Done today starts it automatically. High priority can add 5 XP. Record the task's started state and priority before checking the XP change.
+- **All-complete bonus** — Completing every task in a full Today's 5 earns a one-time 30 XP bonus for the day. Both **Done today** and **Done for good!** count.
+- **Undo and Stop working** — Undoing Done today removes the completion from This Week and revokes its XP and task bonuses. The separate 5 XP award for an automatic start remains after undo. Using **Stop working** on an in-progress task removes its start XP and any start bonuses that aren't shared with a completion.
 - The first visit opens **Choose Your Path**. Pick Warrior, Adventurer, or Mage to set your rank titles. Use **Change class** in the app bar to switch paths later.
 
 ## Dialogs

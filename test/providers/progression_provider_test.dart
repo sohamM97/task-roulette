@@ -216,6 +216,29 @@ void main() {
     });
   });
 
+  group('rank celebration', () {
+    test('leaving Stats before it loads keeps the new rank eligible', () async {
+      await provider.awardXp(XpEventType.todaysFiveComplete, 100);
+
+      expect(await provider.takeUncelebratedTier(isVisible: () => false), isNull);
+      expect(await provider.takeUncelebratedTier(isVisible: () => true), 1);
+    });
+
+    test('remembers a celebrated tier after reopening the app', () async {
+      await provider.awardXp(XpEventType.todaysFiveComplete, 100);
+      expect(await provider.takeUncelebratedTier(isVisible: () => true), 1);
+
+      final reopened = ProgressionProvider();
+      addTearDown(reopened.dispose);
+      await reopened.init();
+      expect(await reopened.takeUncelebratedTier(isVisible: () => true), isNull);
+
+      final taskId = await createTask();
+      await reopened.awardXp(XpEventType.taskComplete, 200, taskId: taskId);
+      expect(await reopened.takeUncelebratedTier(isVisible: () => true), 2);
+    });
+  });
+
   group('rankProgress', () {
     // Baseline: 0 XP = 0 progress
     test('returns 0 at start', () {

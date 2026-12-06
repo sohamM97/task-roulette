@@ -4,6 +4,8 @@ Last updated: 2026-10-06
 
 ## Summary
 
+The progression branch test run on 2026-12-06 passed 1,944 tests and skipped 11. The coverage percentages below are from the earlier coverage run.
+
 1867 tests (1856 pass, 11 skipped) across 38 test files (`notification_service_test.dart` is block-commented out because the notification service is disabled). Line coverage is **88.9%** (7653/8609). Every file is at 80% or more except `dag_view_screen.dart` (0.3%, not tested), `auth_service.dart` (23%; 47% with the Firebase key, see below), `platform_utils_native.dart` (64%) and `main.dart` (71%).
 
 The 11 skipped tests: 7 in `auth_service_test.dart` need `--dart-define=FIREBASE_API_KEY=<any value>`, so plain `flutter test` skips them (CI runs that file a second time with the key; setting the key for the whole suite fails 3 tests that expect sign-in to be unconfigured, plus the 230 px Starred test, whose app bar title row overflows by 23 px once the profile icon shows); 3 in `task_list_screen_test.dart` assert the fix for a known bug (Rename/link dialog disposes its `TextEditingController` while the dialog is still closing); 1 is older.
@@ -70,7 +72,8 @@ Note: `database_helper_test.dart` also covers **deadline auto-pin suppression** 
 - **test/utils/display_utils_test.dart** (~99 tests) — `normalizeUrl`, `isAllowedUrl`, `displayUrl`, `shortenAncestorPath` (single/multi-segment, left-truncation of long ancestors, 4+ segment collapse, immediate parent always preserved, boundary at 12 chars), **`confirmDependentUnblock`** (empty list returns true immediately, dialog content with dependent names, Complete confirms, Cancel returns false, dismiss-by-tap-outside returns false), **`debugLog`** (forwards to debugPrint in debug mode, exact message passthrough, empty string), **SEC-fix LOW-21/LOW-22 codebase scan** (no ungated `debugPrint` calls outside `display_utils.dart`, `debugLog` import present where used).
 - **test/utils/force_directed_layout_test.dart** (~8 tests) — `LayoutNode` serialization round-trip, `ForceDirectedLayout.run` (single node, empty graph, early convergence, adaptive iterations), `runAsync` produces valid result.
 - **test/platform/platform_utils_native_test.dart** (7 tests) — Platform detection, home dir, file ops.
-- **test/app/app_test.dart** (8 tests) — AppShell bottom-nav: renders 3 tabs (Starred/Today/All Tasks), destinations are in the correct order, **Starred is the default landing tab** (regression for the `_tabStarred = 0` reorder), Starred empty state shown on launch (not Today's 5), selecting Today/All Tasks destinations animates the PageView to the right index, tab-switching round-trip (Starred→Today→Starred), filled-star icon is the selected state on launch.
+- **test/app/app_test.dart** (11 tests) — AppShell renders Starred, Stats, All Tasks, and Today in order. Covers the default Starred tab and its empty state, tab animation and round-trip navigation, and the selected Starred icon. Opens Stats at 360 px and 1280 px to check the chart labels and choose Mage. Checks that navigating past Stats leaves its path picker closed and that a rank celebration appears on one Stats visit.
+- **Progression** — `xp_config_test.dart` covers XP amounts and rank thresholds, and `database_helper_xp_test.dart` covers XP storage, backfill and streaks. `progression_provider_test.dart` covers awards, bonuses, revocation, and rank celebration eligibility after leaving Stats early or reopening the app. Firestore and sync tests cover XP deltas and deletions. `task_provider_test.dart` covers priority start XP, starts without an XP award, and revoking start XP while preserving completion XP.
 
 ## NOT Covered
 

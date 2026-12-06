@@ -63,13 +63,13 @@ void main() {
     // Regression — the reorder put Starred at index 0; if a future change
     // shuffles the destinations or constants without updating the build()
     // order, this catches it.
-    testWidgets('destinations are in Starred, Today, All Tasks, Stats order',
+    testWidgets('destinations are in Starred, Stats, All Tasks, Today order',
         (tester) async {
       await pumpApp(tester);
 
       expect(
         bottomNavLabels(tester),
-        equals(<String>['Starred', 'Today', 'All Tasks', 'Stats']),
+        equals(<String>['Starred', 'Stats', 'All Tasks', 'Today']),
       );
     });
 
@@ -117,23 +117,69 @@ void main() {
       await pumpAsync(tester, rounds: 20);
     }
 
-    // Mechanism — selecting the Today destination (now index 1) must
-    // animate the PageView to page 1 and update selectedIndex. Verifies the
-    // named-constant rewrite of animateToPage — guards against a regression
-    // where the destinations list order is changed without updating
-    // _tabToday.
-    testWidgets('selecting Today destination animates PageView to index 1',
+    for (final size in [const Size(360, 640), const Size(1280, 800)]) {
+      testWidgets('Stats and path picker fit at ${size.width.toInt()} px',
+          (tester) async {
+        await tester.binding.setSurfaceSize(size);
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await pumpApp(tester);
+
+        await selectDestination(tester, 1);
+        await tester.pumpAndSettle();
+        expect(find.text('Choose Your Path'), findsOneWidget);
+        await tester.ensureVisible(find.text('Mage'));
+        await tester.tap(find.text('Mage'));
+        await tester.pumpAndSettle();
+
+        expect(find.byTooltip('Change class'), findsOneWidget);
+        expect(find.text('0 completed today'), findsOneWidget);
+        final chart = find.ancestor(
+          of: find.text('This Week'),
+          matching: find.byType(Card),
+        );
+        expect(
+          find.descendant(of: chart, matching: find.text('Today')),
+          findsOneWidget,
+        );
+        expect(find.text('Choose Your Path'), findsNothing);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('Stats celebrates a new rank only on the next visit', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({'progression_rank_class': 0});
+      await pumpApp(tester);
+      await tester.runAsync(() => DatabaseHelper().insertXpEvent(
+        eventType: 'worked_on',
+        xpAmount: 100,
+        date: '2026-04-01',
+      ));
+      final banner = find.textContaining('Congratulations! You reached');
+      expect(banner, findsNothing);
+
+      await selectDestination(tester, 1);
+      expect(banner, findsOneWidget);
+
+      await selectDestination(tester, 0);
+      await selectDestination(tester, 1);
+      expect(banner, findsNothing);
+    });
+
+    testWidgets('selecting Today opens its screen without the Stats picker',
         (tester) async {
       await pumpApp(tester);
 
-      await selectDestination(tester, 1);
+      await selectDestination(tester, 3);
+      await tester.pumpAndSettle();
 
       final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
-      expect(bar.selectedIndex, 1,
-          reason: 'Today destination is at index 1 in the new order.');
+      expect(bar.selectedIndex, 3);
 
       final pageView = tester.widget<PageView>(find.byType(PageView));
-      expect(pageView.controller!.page, closeTo(1.0, 0.01));
+      expect(pageView.controller!.page, closeTo(3.0, 0.01));
+      expect(find.text('Choose Your Path'), findsNothing);
     });
 
     // Mechanism — selecting All Tasks (index 2) animates to the third
@@ -159,10 +205,10 @@ void main() {
       await pumpApp(tester);
 
       // Start on Starred (default), switch to Today.
-      await selectDestination(tester, 1);
+      await selectDestination(tester, 3);
       {
         final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
-        expect(bar.selectedIndex, 1);
+        expect(bar.selectedIndex, 3);
       }
 
       // Switch back to Starred.

@@ -15,13 +15,31 @@ Launch both skills simultaneously using the Agent tool, **always in the backgrou
 
 Both agents MUST run in the background so the user can continue working.
 
+## Windows desktop scheduling
+
+Prepare the checklist and review coverage in parallel. Run Flutter tests and
+Windows desktop launches or rebuilds sequentially in the same checkout.
+`flutter test` and `dev.ps1` can both use
+`build/native_assets/windows/sqlite3.dll`, and Windows can prevent one process
+from replacing the DLL while the other has it open.
+
+If Windows desktop is the manual target, agree on the order before starting
+Flutter commands. If the user wants to test manually first, hold automated
+Flutter commands until the app closes. If tests run first, wait for the test
+process to exit before launching the app or asking the user to launch it. If a
+DLL lock occurs, let the active process finish or close the dev app, then retry
+the blocked command.
+
 ## Presentation timing — ask the user
 
 When the **manual test agent finishes first** (the common case, since the auto-test agent takes longer), **ask the user** whether they want to:
 - **(a)** start the manual checklist now, or
 - **(b)** wait until the auto-test agent finishes.
 
-Default to whatever the user picks; if they don't express a preference, show the manual checklist immediately. The only reason to wait is that the auto-test agent might modify `lib/` files, which trigger hot-reload in `./dev.sh` and can disrupt manual testing mid-test (test files in `test/` are safe and don't reload). Surface this trade-off when asking so the user can decide.
+Follow the user's choice within the Windows scheduling above. If they don't
+express a preference, show the checklist immediately and state when they can
+launch the app. Changes to `lib/` can trigger hot reload in `./dev.sh` and
+interrupt a manual check. Changes limited to `test/` don't trigger a reload.
 
 Present the manual checklist **one section at a time** — never flatten all sections into a single list. Don't advance to the next section until the user reports results for the current one.
 

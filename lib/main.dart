@@ -91,9 +91,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   // Tab indices for the bottom nav / PageView. Update both [_tabIndex] values
   // AND the order of children/destinations in [build] if you reorder tabs.
   static const _tabStarred = 0;
-  static const _tabToday = 1;
+  static const _tabStats = 1;
   static const _tabAllTasks = 2;
-  static const _tabStats = 3;
+  static const _tabToday = 3;
   static const _defaultTab = _tabStarred;
 
   int _currentIndex = _defaultTab;
@@ -202,50 +202,66 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: PageView(
-        controller: _pageController,
-        physics: const _LessAggressivePagePhysics(),
-        onPageChanged: (index) {
-          if (index == _tabToday) {
-            _todaysFiveKey.currentState?.refreshSnapshots();
-          } else if (index == _tabAllTasks) {
-            _taskListKey.currentState?.loadTodaysFiveIds();
-          } else if (index == _tabStats) {
-            _statsKey.currentState?.refresh();
+      body: NotificationListener<ScrollEndNotification>(
+        onNotification: (notification) {
+          if (notification.depth == 0 &&
+              _pageController.page?.round() == _tabStats) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted && _pageController.page?.round() == _tabStats) {
+                _statsKey.currentState?.onVisit(
+                  isVisible: () =>
+                      mounted &&
+                      _pageController.hasClients &&
+                      _pageController.page == _tabStats,
+                );
+              }
+            });
           }
-          setState(() {
-            _currentIndex = index;
-          });
+          return false;
         },
-        // Children order MUST match the _tab* indices above.
-        children: [
-          StarredScreen(
-            key: _starredKey,
-            onNavigateToTask: (task) async {
-              await context.read<TaskProvider>().navigateToTask(task);
-              if (!mounted) return;
-              _pageController.animateToPage(
-                _tabAllTasks,
-                duration: const Duration(milliseconds: 300),
-                curve: Curves.easeInOut,
-              );
-            },
-          ),
-          TodaysFiveScreen(
-            key: _todaysFiveKey,
-            onNavigateToTask: (task) async {
-              await context.read<TaskProvider>().navigateToTask(task);
-              if (!mounted) return;
-              _pageController.animateToPage(
-                _tabAllTasks,
-                duration: const Duration(milliseconds: 300),
-                curve: Curves.easeInOut,
-              );
-            },
-          ),
-          TaskListScreen(key: _taskListKey),
-          StatsScreen(key: _statsKey),
-        ],
+        child: PageView(
+          controller: _pageController,
+          physics: const _LessAggressivePagePhysics(),
+          onPageChanged: (index) {
+            if (index == _tabToday) {
+              _todaysFiveKey.currentState?.refreshSnapshots();
+            } else if (index == _tabAllTasks) {
+              _taskListKey.currentState?.loadTodaysFiveIds();
+            }
+            setState(() {
+              _currentIndex = index;
+            });
+          },
+          // Children order MUST match the _tab* indices above.
+          children: [
+            StarredScreen(
+              key: _starredKey,
+              onNavigateToTask: (task) async {
+                await context.read<TaskProvider>().navigateToTask(task);
+                if (!mounted) return;
+                _pageController.animateToPage(
+                  _tabAllTasks,
+                  duration: const Duration(milliseconds: 300),
+                  curve: Curves.easeInOut,
+                );
+              },
+            ),
+            StatsScreen(key: _statsKey),
+            TaskListScreen(key: _taskListKey),
+            TodaysFiveScreen(
+              key: _todaysFiveKey,
+              onNavigateToTask: (task) async {
+                await context.read<TaskProvider>().navigateToTask(task);
+                if (!mounted) return;
+                _pageController.animateToPage(
+                  _tabAllTasks,
+                  duration: const Duration(milliseconds: 300),
+                  curve: Curves.easeInOut,
+                );
+              },
+            ),
+          ],
+        ),
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _currentIndex,
@@ -265,9 +281,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             label: 'Starred',
           ),
           NavigationDestination(
-            icon: Icon(Icons.today_outlined),
-            selectedIcon: Icon(Icons.today),
-            label: 'Today',
+            icon: Icon(Icons.bar_chart_outlined),
+            selectedIcon: Icon(Icons.bar_chart),
+            label: 'Stats',
           ),
           NavigationDestination(
             icon: Icon(Icons.list_outlined),
@@ -275,9 +291,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             label: 'All Tasks',
           ),
           NavigationDestination(
-            icon: Icon(Icons.bar_chart_outlined),
-            selectedIcon: Icon(Icons.bar_chart),
-            label: 'Stats',
+            icon: Icon(Icons.today_outlined),
+            selectedIcon: Icon(Icons.today),
+            label: 'Today',
           ),
         ],
       ),
