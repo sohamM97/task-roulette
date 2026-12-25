@@ -4,6 +4,8 @@
 /// without touching business logic. Ranks use an exponential curve (~2x per tier).
 library;
 
+import 'dart:math';
+
 /// XP earned per action type.
 class XpAmounts {
   XpAmounts._();
@@ -13,18 +15,37 @@ class XpAmounts {
   static const taskComplete = 20; // "Done for good"
   static const taskStarted = 5; // Marked in-progress
 
-  // Bonus multipliers (additive, stackable)
+  // Bonuses (additive, stackable), included in the action's own XP event
   static const todaysFiveBonus = 5; // Action on a Today's 5 task
   static const highPriorityBonus = 5; // Action on a priority=1 task
 
   // Special events
   static const allTodaysFiveComplete = 30; // All Today's 5 done
-  static const streakBonus = 5; // Per consecutive active day
-  static const maxStreakBonusDays = 30; // Cap streak bonus accumulation
+  static const streakBonusPerDay = 1; // Per day of the current streak
+  static const maxStreakBonusDays = 30; // Streak days past this add no more
+
+  /// XP for one task action: [base] plus its bonuses. For example, "Done
+  /// for good" on a high-priority task in Today's 5 is 20 + 5 + 5 = 30.
+  static int forTaskAction(int base,
+      {required bool isInTodaysFive, required bool isHighPriority}) {
+    return base +
+        (isInTodaysFive ? todaysFiveBonus : 0) +
+        (isHighPriority ? highPriorityBonus : 0);
+  }
+
+  /// Streak bonus for day [streakDays] of a streak: 1 XP per day, from day 2,
+  /// capped at day 30. Day 1 → 0, day 2 → 2, day 10 → 10, day 45 → 30.
+  static int streakBonusFor(int streakDays) {
+    if (streakDays < 2) return 0;
+    return streakBonusPerDay * min(streakDays, maxStreakBonusDays);
+  }
 }
 
 /// Event type constants stored in the xp_events table.
 class XpEventType {
+  // Separate bonus events may exist in XP history from older builds.
+  static const todaysFiveBonus = 'todays_five_bonus';
+  static const highPriorityBonus = 'high_priority_bonus';
   XpEventType._();
 
   static const workedOn = 'worked_on';
@@ -32,10 +53,6 @@ class XpEventType {
   static const taskStarted = 'task_started';
   static const todaysFiveComplete = 'todays_five_complete';
   static const streakBonus = 'streak_bonus';
-
-  // Bonus events (separate rows so they can be individually revoked)
-  static const todaysFiveBonus = 'todays_five_bonus';
-  static const highPriorityBonus = 'high_priority_bonus';
 }
 
 /// The three class paths a user can choose from.

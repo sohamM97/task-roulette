@@ -33,7 +33,6 @@ class ProgressionProvider extends ChangeNotifier {
   RankClass get rankClass => _rankClass;
 
   static const _rankClassKey = 'progression_rank_class';
-  static const _backfillDoneKey = 'progression_backfill_done';
   static const _celebratedTierKey = 'progression_celebrated_tier';
 
   /// Whether the user has chosen a class yet (false = show class picker).
@@ -47,15 +46,19 @@ class ProgressionProvider extends ChangeNotifier {
   int get bestStreak => _bestStreak;
 
   // --- Weekly stats ---
-  List<int> _weeklyCompletions = List.filled(7, 0);
+  int _completedToday = 0;
+  int get completedToday => _completedToday;
+
   List<int> _weeklyXp = List.filled(7, 0);
   int _weekActiveDays = 0;
 
-  List<int> get weeklyCompletions => _weeklyCompletions;
+  /// XP earned on each day of this week, Monday first.
   List<int> get weeklyXp => _weeklyXp;
   int get weekActiveDays => _weekActiveDays;
 
-  /// Initializes the progression system: runs backfill if needed, loads state.
+  /// Initializes the progression system: loads the class choice and XP.
+  /// XP counts from the first launch with this feature; tasks done before
+  /// it earn nothing.
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
 
@@ -64,13 +67,6 @@ class ProgressionProvider extends ChangeNotifier {
     if (classIndex != null && classIndex >= 0 && classIndex < RankClass.values.length) {
       _rankClass = RankClass.values[classIndex];
       _classChosen = true;
-    }
-
-    // Run backfill if this is the first launch after v24 migration
-    final backfillDone = prefs.getBool(_backfillDoneKey) ?? false;
-    if (!backfillDone) {
-      await _db.backfillXpEvents();
-      await prefs.setBool(_backfillDoneKey, true);
     }
 
     await refresh();
@@ -86,7 +82,8 @@ class ProgressionProvider extends ChangeNotifier {
     _bestStreak = streak.best;
 
     final monday = _currentMonday();
-    _weeklyCompletions = await _db.getCompletionsForWeek(monday);
+    final completions = await _db.getCompletionsForWeek(monday);
+    _completedToday = completions[DateTime.now().weekday - 1];
     _weeklyXp = await _db.getXpForWeek(monday);
     _weekActiveDays = await _db.getWeekActiveDays(monday);
 
@@ -128,57 +125,15 @@ class ProgressionProvider extends ChangeNotifier {
       taskId: taskId,
       date: date,
     );
+    await _db.awardStreakBonusIfDue(date);
     await refresh();
   }
 
-  /// Awards base XP plus any applicable bonuses for a task action.
-  ///
-  /// Checks if the task is in Today's 5 or high priority, and awards bonus XP
-  /// accordingly.
-  Future<void> awardXpWithBonuses({
-    required String eventType,
-    required int baseXp,
-    required int taskId,
-    required bool isInTodaysFive,
-    required bool isHighPriority,
-  }) async {
-    final date = _todayDateKey();
-
-    // Base XP
-    await _db.insertXpEvent(
-      eventType: eventType,
-      xpAmount: baseXp,
-      taskId: taskId,
-      date: date,
-    );
-
-    // Bonus XP (separate events for clean revocation)
-    if (isInTodaysFive) {
-      await _db.insertXpEvent(
-        eventType: XpEventType.todaysFiveBonus,
-        xpAmount: XpAmounts.todaysFiveBonus,
-        taskId: taskId,
-        date: date,
-      );
-    }
-    if (isHighPriority) {
-      await _db.insertXpEvent(
-        eventType: XpEventType.highPriorityBonus,
-        xpAmount: XpAmounts.highPriorityBonus,
-        taskId: taskId,
-        date: date,
-      );
-    }
-
-    await refresh();
-  }
-
-  /// Revokes XP for an undone action (e.g. uncomplete, un-worked-on).
-  /// Removes the base event + all bonuses for that task on today's date.
-  Future<void> revokeXp(String eventType, int taskId) async {
-    final date = _todayDateKey();
-    await _db.deleteXpEventsForTask(taskId, eventType, date);
-    await _db.deleteXpBonusesForTask(taskId, date);
+  /// Revokes today's task-less [eventType] event, such as the "all Today's 5
+  /// complete" bonus when a task is marked not done again. Task XP is awarded
+  /// and revoked by TaskProvider.
+  Future<void> revokeXpForToday(String eventType) async {
+    await _db.deleteXpEventForDay(eventType, _todayDateKey());
     await refresh();
   }
 

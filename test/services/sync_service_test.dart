@@ -278,6 +278,9 @@ class _FakeFirestoreService extends FirestoreService {
   /// Number of times [pullAllXpEvents] was called.
   int xpFullPulls = 0;
 
+  /// The `sinceDate` of every [pullAllXpEvents] call, in call order.
+  final List<String?> xpFullPullSinceDates = [];
+
   /// XP events the delta pull should return (defaults to none).
   List<Map<String, dynamic>> xpSince = const [];
 
@@ -290,9 +293,13 @@ class _FakeFirestoreService extends FirestoreService {
 
   @override
   Future<List<Map<String, dynamic>>> pullAllXpEvents(
-      String uid, String idToken) async {
+      String uid, String idToken, {String? sinceDate}) async {
     xpFullPulls++;
-    return allXpEvents;
+    xpFullPullSinceDates.add(sinceDate);
+    return allXpEvents
+        .where((e) => sinceDate == null ||
+            (e['date'] as String).compareTo(sinceDate) >= 0)
+        .toList();
   }
 
   @override
@@ -2120,6 +2127,78 @@ void main() {
       await sync.replaceLocalWithCloud();
 
       expect(await db.getTotalXp(), 0);
+    });
+
+    /// Date key [daysAgo] days before today, formatted like todayDateKey().
+    String dayKey(int daysAgo) {
+      final d = DateTime.now().subtract(Duration(days: daysAgo));
+      return '${d.year}-${d.month.toString().padLeft(2, '0')}-'
+          '${d.day.toString().padLeft(2, '0')}';
+    }
+
+    // Each full pull re-read every XP event ever saved. That list only grows,
+    // and full pulls run every ~50 minutes per open device, so the reads
+    // would pass Firestore's free 50K/day after about a year.
+    test('a periodic full pull reads only the last 30 days of XP', () async {
+      SharedPreferences.setMockInitialValues({
+        'sync_last_sync_at': 1000,
+        'sync_pull_cycle_count': 9,
+      });
+      final fakeFs = _FakeFirestoreService();
+
+      await SyncService(_FakeAuthProvider(), firestore: fakeFs).pull();
+
+      expect(fakeFs.xpFullPullSinceDates, [dayKey(30)]);
+    });
+
+    test('a periodic full pull keeps local XP older than 30 days', () async {
+      // The window's full pull does not see older events, so it must not
+      // read their absence as a deletion.
+      SharedPreferences.setMockInitialValues({
+        'sync_last_sync_at': 1000,
+        'sync_pull_cycle_count': 9,
+      });
+      await db.upsertXpEventFromRemote(
+        syncId: 'old',
+        eventType: 'worked_on',
+        xpAmount: 10,
+        date: dayKey(60),
+        createdAt: 1,
+      );
+      final fakeFs = _FakeFirestoreService()
+        ..allXpEvents = [
+          {
+            'sync_id': 'old',
+            'event_type': 'worked_on',
+            'xp_amount': 10,
+            'task_sync_id': null,
+            'date': dayKey(60),
+            'created_at': 1,
+          },
+        ];
+
+      await SyncService(_FakeAuthProvider(), firestore: fakeFs).pull();
+
+      expect(await db.getTotalXp(), 10);
+    });
+
+    test('the first sync on a device downloads all XP history', () async {
+      SharedPreferences.setMockInitialValues({});
+      final fakeFs = _FakeFirestoreService();
+
+      await SyncService(_FakeAuthProvider(), firestore: fakeFs).pull();
+
+      expect(fakeFs.xpFullPullSinceDates, [null]);
+    });
+
+    test('replaceLocalWithCloud downloads all XP history', () async {
+      SharedPreferences.setMockInitialValues({});
+      final fakeFs = _FakeFirestoreService();
+
+      await SyncService(_FakeAuthProvider(), firestore: fakeFs)
+          .replaceLocalWithCloud();
+
+      expect(fakeFs.xpFullPullSinceDates, [null]);
     });
 
     test('an XP event pulled from the cloud links to the local task', () async {

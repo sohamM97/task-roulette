@@ -148,23 +148,14 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     // in initState (which would race with navigateToTask from Today's 5).
     taskProvider.loadRootTasks();
 
-    // Initialize progression system (runs backfill on first launch after v24)
+    // Initialize progression system (class choice and XP totals)
     progressionProvider.init();
 
     // Wire up mutation callback so sync triggers on local changes
     taskProvider.onMutation = () => syncService.schedulePush();
 
-    // Wire up XP callback so progression updates on task actions from All Tasks.
-    // Today's 5 screen handles its own XP awards (it has Today's 5 context).
-    taskProvider.onXpEarned = (eventType, xpAmount, taskId, {isHighPriority = false}) {
-      progressionProvider.awardXpWithBonuses(
-        eventType: eventType,
-        baseXp: xpAmount,
-        taskId: taskId ?? 0,
-        isInTodaysFive: false, // All Tasks context — never in Today's 5
-        isHighPriority: isHighPriority,
-      );
-    };
+    // TaskProvider awards and revokes task XP; reload the rank when it does.
+    taskProvider.onXpChanged = () => progressionProvider.refresh();
 
     // Wire up data-changed callback so UI refreshes on remote changes
     syncService.onDataChanged = () {

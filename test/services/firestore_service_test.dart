@@ -1463,6 +1463,39 @@ void main() {
       expect(capturedFields!.containsKey('deleted_at'), isFalse);
     });
 
+    test('pullAllXpEvents with sinceDate queries only events on or after it',
+        () async {
+      Map<String, dynamic>? capturedQuery;
+      final mockClient = MockClient((request) async {
+        if (request.url.toString().contains(':runQuery')) {
+          capturedQuery = json.decode(request.body) as Map<String, dynamic>;
+        }
+        return http.Response(json.encode([
+          {
+            'document': {
+              'name': 'projects/p/databases/(default)/documents/users/u/xp_events/recent',
+              'fields': {
+                'event_type': {'stringValue': 'worked_on'},
+                'xp_amount': {'integerValue': '10'},
+                'date': {'stringValue': '2026-10-01'},
+                'created_at': {'integerValue': '1'},
+              },
+            },
+          },
+        ]), 200);
+      });
+
+      final results = await FirestoreService(client: mockClient)
+          .pullAllXpEvents('u', 'token', sinceDate: '2026-09-16');
+
+      final filter = (capturedQuery!['structuredQuery'] as Map)['where']
+          ['fieldFilter'] as Map;
+      expect(filter['field'], {'fieldPath': 'date'});
+      expect(filter['op'], 'GREATER_THAN_OR_EQUAL');
+      expect(filter['value'], {'stringValue': '2026-09-16'});
+      expect(results.single['sync_id'], 'recent');
+    });
+
     test('pullXpEventsSince returns live events and tombstones', () async {
       final mockClient = MockClient((request) async {
         expect(request.url.toString(), contains(':runQuery'));

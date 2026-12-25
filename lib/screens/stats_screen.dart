@@ -194,8 +194,8 @@ class _WeeklyActivityCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final completions = provider.weeklyCompletions;
-    final maxCount = completions.fold(0, (a, b) => a > b ? a : b);
+    final dailyXp = provider.weeklyXp;
+    final maxCount = dailyXp.fold(0, (a, b) => a > b ? a : b);
     final today = DateTime.now().weekday - 1; // 0=Mon
 
     return Card(
@@ -212,7 +212,7 @@ class _WeeklyActivityCard extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              '${completions[today]} completed today',
+              '${provider.completedToday} completed today',
               style: Theme.of(context).textTheme.bodyMedium,
             ),
             Text(
@@ -228,7 +228,7 @@ class _WeeklyActivityCard extends StatelessWidget {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: List.generate(7, (i) {
-                  final count = completions[i];
+                  final count = dailyXp[i];
                   final fraction = maxCount > 0 ? count / maxCount : 0.0;
                   final isToday = i == today;
 

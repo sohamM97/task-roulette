@@ -665,6 +665,50 @@ class FirestoreService {
     return results;
   }
 
+  /// Queries the xp_events dated on or after [sinceDate]. Tombstones have no
+  /// `date` field, so the query never returns them.
+  Future<List<Map<String, dynamic>>> _pullXpEventsFromDate(
+    String uid,
+    String idToken,
+    String sinceDate,
+  ) async {
+    final queryUrl = Uri.parse(
+      'https://firestore.googleapis.com/v1/projects/$_projectId/databases/(default)/documents/users/$uid:runQuery',
+    );
+    final response = await _post(
+      queryUrl,
+      headers: _headers(idToken),
+      body: json.encode({
+        'structuredQuery': {
+          'from': [{'collectionId': 'xp_events'}],
+          'where': {
+            'fieldFilter': {
+              'field': {'fieldPath': 'date'},
+              'op': 'GREATER_THAN_OR_EQUAL',
+              'value': {'stringValue': sinceDate},
+            },
+          },
+        },
+      }),
+    );
+    if (response.statusCode != 200) {
+      throw FirestoreException('Query xp_events failed: ${response.statusCode}');
+    }
+    final decoded = json.decode(response.body);
+    if (decoded is! List) return [];
+    final results = <Map<String, dynamic>>[];
+    for (final result in decoded) {
+      final doc = (result as Map<String, dynamic>)['document'] as Map<String, dynamic>?;
+      if (doc == null) continue;
+      final fields = doc['fields'] as Map<String, dynamic>?;
+      if (fields == null) continue;
+      if (_intFieldNullable(fields, 'deleted_at') != null) continue;
+      final syncId = (doc['name'] as String).split('/').last;
+      results.add(_xpEventFromFields(syncId, fields));
+    }
+    return results;
+  }
+
   Map<String, dynamic> _xpEventFromFields(
       String syncId, Map<String, dynamic> fields) {
     return {
@@ -678,11 +722,16 @@ class FirestoreService {
     };
   }
 
-  /// Pulls all live (not tombstoned) xp_events from Firestore.
+  /// Pulls all live (not tombstoned) xp_events from Firestore, or with
+  /// [sinceDate] (YYYY-MM-DD) only those dated on or after it.
   Future<List<Map<String, dynamic>>> pullAllXpEvents(
     String uid,
-    String idToken,
-  ) async {
+    String idToken, {
+    String? sinceDate,
+  }) async {
+    if (sinceDate != null) {
+      return _pullXpEventsFromDate(uid, idToken, sinceDate);
+    }
     final results = <Map<String, dynamic>>[];
     String? pageToken;
     do {

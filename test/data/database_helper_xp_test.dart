@@ -128,35 +128,43 @@ void main() {
       final total = await db.getTotalXp();
       expect(total, 20); // only April 2 remains
     });
+
+    // Mechanism: a null date deletes the event from every date
+    test('deletes events on every date when date is null', () async {
+      final taskId = await db.insertTask(Task(name: 'Test'));
+      for (final date in ['2026-04-01', '2026-04-02']) {
+        await db.insertXpEvent(
+          eventType: XpEventType.taskComplete,
+          xpAmount: 20,
+          taskId: taskId,
+          date: date,
+        );
+      }
+      final deleted =
+          await db.deleteXpEventsForTask(taskId, XpEventType.taskComplete, null);
+      expect(deleted, 2);
+    });
   });
 
-  group('deleteXpBonusesForTask', () {
-    // Mechanism: deletes both bonus types for a task on a date
-    test('deletes all bonus types for task on date', () async {
+  group('deleteXpEventForDay', () {
+    // Mechanism: deletes only the task-less event on that date
+    test('deletes the task-less event and keeps task events', () async {
       final taskId = await db.insertTask(Task(name: 'Test'));
       await db.insertXpEvent(
-        eventType: XpEventType.todaysFiveBonus,
-        xpAmount: 5,
-        taskId: taskId,
+        eventType: XpEventType.todaysFiveComplete,
+        xpAmount: 30,
         date: '2026-04-01',
       );
       await db.insertXpEvent(
-        eventType: XpEventType.highPriorityBonus,
-        xpAmount: 5,
+        eventType: XpEventType.workedOn,
+        xpAmount: 10,
         taskId: taskId,
         date: '2026-04-01',
       );
-      // Also a base event that should NOT be deleted
-      await db.insertXpEvent(
-        eventType: XpEventType.taskComplete,
-        xpAmount: 20,
-        taskId: taskId,
-        date: '2026-04-01',
-      );
-      final deleted = await db.deleteXpBonusesForTask(taskId, '2026-04-01');
-      expect(deleted, 2);
-      final total = await db.getTotalXp();
-      expect(total, 20); // only base event remains
+      final deleted = await db.deleteXpEventForDay(
+          XpEventType.todaysFiveComplete, '2026-04-01');
+      expect(deleted, 1);
+      expect(await db.getTotalXp(), 10);
     });
   });
 
@@ -450,79 +458,66 @@ void main() {
     });
   });
 
-  group('backfillXpEvents', () {
-    // Baseline: backfills completed tasks
-    test('creates XP events for completed tasks', () async {
-      final taskId = await db.insertTask(Task(name: 'Done task'));
-      await db.completeTask(taskId);
-      await db.backfillXpEvents();
-      final total = await db.getTotalXp();
-      expect(total, greaterThanOrEqualTo(XpAmounts.taskComplete));
+  group('awardStreakBonusIfDue', () {
+    Future<void> activeOn(List<String> dates) async {
+      for (final date in dates) {
+        await db.insertXpEvent(
+            eventType: XpEventType.workedOn, xpAmount: 10, date: date);
+      }
+    }
+
+    // Mechanism: the run of days with XP sets the bonus
+    test('awards the streak length in XP', () async {
+      await activeOn(['2026-10-05', '2026-10-06', '2026-10-07']);
+      await db.awardStreakBonusIfDue('2026-10-07');
+      expect(await db.getXpForDate('2026-10-07'), 10 + 3);
     });
 
-    // Mechanism: backfills started (but not completed) tasks
-    test('creates XP events for started tasks', () async {
-      final taskId = await db.insertTask(Task(name: 'Started task'));
-      await db.startTask(taskId);
-      await db.backfillXpEvents();
-      final total = await db.getTotalXp();
-      expect(total, XpAmounts.taskStarted);
+    // Mechanism: a gap day ends the streak
+    test('counts only the days since the last gap', () async {
+      await activeOn(['2026-10-03', '2026-10-06', '2026-10-07']);
+      await db.awardStreakBonusIfDue('2026-10-07');
+      expect(await db.getXpForDate('2026-10-07'), 10 + 2);
     });
 
-    // Mechanism: high priority completed tasks get bonus XP
-    test('awards high priority bonus for priority=1 completed tasks', () async {
-      final taskId = await db.insertTask(Task(name: 'Priority task', priority: 1));
-      await db.completeTask(taskId);
-      await db.backfillXpEvents();
-      final total = await db.getTotalXp();
-      expect(total, XpAmounts.taskComplete + XpAmounts.highPriorityBonus);
-    });
-
-    // Mechanism: idempotent — running twice gives same result
-    test('is idempotent — clears and re-inserts', () async {
-      final taskId = await db.insertTask(Task(name: 'Done'));
-      await db.completeTask(taskId);
-      await db.backfillXpEvents();
-      final total1 = await db.getTotalXp();
-      await db.backfillXpEvents();
-      final total2 = await db.getTotalXp();
-      expect(total1, total2);
-    });
-
-    // Edge case: no tasks — no XP events
-    test('produces 0 XP when no tasks exist', () async {
-      await db.backfillXpEvents();
-      final total = await db.getTotalXp();
-      expect(total, 0);
-    });
-
-    // Regression: each device runs the backfill once. With random sync ids,
-    // two devices backfilling the same history produced different ids for the
-    // same completion, and syncing both copies doubled the XP.
-    test('gives the same completion the same sync id on every run', () async {
-      final taskId = await db.insertTask(Task(name: 'Done', syncId: 'done-1'));
-      await db.completeTask(taskId);
-      await db.backfillXpEvents();
-      final firstRun = await db.getAllXpEventSyncIds();
-      await db.deleteAllXpEvents();
-      await db.backfillXpEvents();
-      expect(await db.getAllXpEventSyncIds(), firstRun);
-    });
-
-    // Regression: the backfill emptied xp_events before re-inserting, which
-    // also deleted XP earned live or pulled from another device.
-    test('keeps XP events it did not create', () async {
+    // Edge case: a streak bonus alone does not make a day count
+    test('a day with only a streak bonus does not extend the streak',
+        () async {
       await db.insertXpEvent(
-        eventType: XpEventType.streakBonus,
-        xpAmount: XpAmounts.streakBonus,
-        date: '2026-10-06',
-      );
-      await db.backfillXpEvents();
-      expect(await db.getTotalXp(), XpAmounts.streakBonus);
+          eventType: XpEventType.streakBonus, xpAmount: 2, date: '2026-10-06');
+      await activeOn(['2026-10-07']);
+      await db.awardStreakBonusIfDue('2026-10-07');
+      expect(await db.getXpForDate('2026-10-07'), 10);
+    });
+
+    // Edge case: nothing to award on a day with no XP
+    test('awards nothing on a day without XP', () async {
+      await activeOn(['2026-10-06']);
+      await db.awardStreakBonusIfDue('2026-10-07');
+      expect(await db.getXpForDate('2026-10-07'), 0);
     });
   });
 
   group('one event per action per day', () {
+    // Two devices that award the same action on the same day write the same
+    // sync id, so syncing both keeps one event.
+    test('the same action on the same day gets the same sync id', () async {
+      final taskId = await db.insertTask(Task(name: 'Done', syncId: 'done-1'));
+      await db.insertXpEvent(
+          eventType: XpEventType.taskComplete,
+          xpAmount: 20,
+          taskId: taskId,
+          date: '2026-10-07');
+      final first = await db.getAllXpEventSyncIds();
+      await db.deleteAllXpEvents();
+      await db.insertXpEvent(
+          eventType: XpEventType.taskComplete,
+          xpAmount: 20,
+          taskId: taskId,
+          date: '2026-10-07');
+      expect(await db.getAllXpEventSyncIds(), first);
+    });
+
     // Regression: the "all Today's 5 complete" bonus was inserted again every
     // time a task was marked done once all five were done.
     test('awarding the all-complete bonus twice on one day counts once',
@@ -535,34 +530,6 @@ void main() {
         );
       }
       expect(await db.getTotalXp(), XpAmounts.allTodaysFiveComplete);
-    });
-  });
-
-  group('getCompletionsForWeek', () {
-    // Baseline: counts completed tasks per day
-    test('counts tasks completed in the week', () async {
-      // 2026-03-30 is Monday
-      final monday = DateTime.parse('2026-03-30');
-      final mondayMs = monday.millisecondsSinceEpoch;
-
-      final taskId = await db.insertTask(Task(name: 'Task'));
-      // completeTask stamps completed_at with the current time, so move it
-      // back to Monday afterwards.
-      await db.completeTask(taskId);
-      final d = await db.database;
-      await d.update('tasks', {'completed_at': mondayMs},
-        where: 'id = ?', whereArgs: [taskId]);
-
-      final counts = await db.getCompletionsForWeek('2026-03-30');
-      expect(counts.length, 7);
-      // The task was completed — should show up on at least one day
-      expect(counts.reduce((a, b) => a + b), greaterThan(0));
-    });
-
-    // Edge case: empty week
-    test('returns all zeros for empty week', () async {
-      final counts = await db.getCompletionsForWeek('2026-03-30');
-      expect(counts, List.filled(7, 0));
     });
   });
 

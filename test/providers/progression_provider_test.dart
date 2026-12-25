@@ -17,7 +17,7 @@ void main() {
   });
 
   setUp(() async {
-    SharedPreferences.setMockInitialValues({'progression_backfill_done': true});
+    SharedPreferences.setMockInitialValues({});
     db = DatabaseHelper();
     await db.reset();
     await db.database;
@@ -43,6 +43,18 @@ void main() {
       expect(provider.bestStreak, 0);
     });
 
+    // XP counts from the day the feature launches: tasks completed before
+    // the first launch earn nothing.
+    test('does not award XP for history from before the first launch',
+        () async {
+      final taskId = await createTask();
+      await db.completeTask(taskId);
+      SharedPreferences.setMockInitialValues({});
+      final fresh = ProgressionProvider();
+      await fresh.init();
+      expect(fresh.totalXp, 0);
+    });
+
     // Mechanism: class defaults to adventurer when not chosen
     test('defaults to adventurer class when not chosen', () {
       expect(provider.rankClass, RankClass.adventurer);
@@ -52,7 +64,6 @@ void main() {
     // Mechanism: restores class choice from SharedPreferences
     test('restores class choice from SharedPreferences', () async {
       SharedPreferences.setMockInitialValues({
-        'progression_backfill_done': true,
         'progression_rank_class': RankClass.warrior.index,
       });
       final p2 = ProgressionProvider();
@@ -95,104 +106,34 @@ void main() {
     });
   });
 
-  group('awardXpWithBonuses', () {
-    // Baseline: base XP only (no bonuses)
-    test('awards only base XP when no bonuses apply', () async {
-      final taskId = await createTask();
-      await provider.awardXpWithBonuses(
-        eventType: XpEventType.taskComplete,
-        baseXp: XpAmounts.taskComplete,
-        taskId: taskId,
-        isInTodaysFive: false,
-        isHighPriority: false,
-      );
-      expect(provider.totalXp, XpAmounts.taskComplete);
-    });
-
-    // Mechanism: Today's 5 bonus added
-    test('awards Today\'s 5 bonus when applicable', () async {
-      final taskId = await createTask();
-      await provider.awardXpWithBonuses(
-        eventType: XpEventType.taskComplete,
-        baseXp: XpAmounts.taskComplete,
-        taskId: taskId,
-        isInTodaysFive: true,
-        isHighPriority: false,
-      );
-      expect(provider.totalXp, XpAmounts.taskComplete + XpAmounts.todaysFiveBonus);
-    });
-
-    // Mechanism: all bonuses stack
-    test('all bonuses stack additively', () async {
-      final taskId = await createTask();
-      await provider.awardXpWithBonuses(
-        eventType: XpEventType.taskComplete,
-        baseXp: XpAmounts.taskComplete,
-        taskId: taskId,
-        isInTodaysFive: true,
-        isHighPriority: true,
-      );
-      final expected = XpAmounts.taskComplete +
-          XpAmounts.todaysFiveBonus +
-          XpAmounts.highPriorityBonus;
-      expect(provider.totalXp, expected);
-    });
-
-    // Mechanism: high priority bonus only
-    test('awards only high priority bonus when applicable', () async {
-      final taskId = await createTask();
-      await provider.awardXpWithBonuses(
-        eventType: XpEventType.taskStarted,
-        baseXp: XpAmounts.taskStarted,
-        taskId: taskId,
-        isInTodaysFive: false,
-        isHighPriority: true,
-      );
-      expect(provider.totalXp, XpAmounts.taskStarted + XpAmounts.highPriorityBonus);
-    });
-  });
-
-  group('revokeXp', () {
-    // Mechanism: revokes base XP and all bonuses for task on today
-    test('revokes base XP and bonuses', () async {
-      final taskId = await createTask();
-      await provider.awardXpWithBonuses(
-        eventType: XpEventType.taskComplete,
-        baseXp: XpAmounts.taskComplete,
-        taskId: taskId,
-        isInTodaysFive: true,
-        isHighPriority: true,
-      );
-      final before = provider.totalXp;
-      expect(before, greaterThan(0));
-
-      await provider.revokeXp(XpEventType.taskComplete, taskId);
+  group('revokeXpForToday', () {
+    // Mechanism: takes back today's all-complete bonus
+    test('revokes today\'s task-less event', () async {
+      await provider.awardXp(
+          XpEventType.todaysFiveComplete, XpAmounts.allTodaysFiveComplete);
+      await provider.revokeXpForToday(XpEventType.todaysFiveComplete);
       expect(provider.totalXp, 0);
     });
 
     // Edge case: revoking when no events exist does nothing
     test('does nothing when no matching events', () async {
-      await provider.revokeXp(XpEventType.taskComplete, 999);
+      await provider.revokeXpForToday(XpEventType.todaysFiveComplete);
       expect(provider.totalXp, 0);
     });
 
-    // Mechanism: only revokes today's events, not other dates
-    test('only revokes events from today', () async {
+    // Mechanism: an earlier day's bonus and task XP are untouched
+    test('keeps other days and task events', () async {
       final taskId = await createTask();
-      // Insert event for a past date directly in DB
       await db.insertXpEvent(
-        eventType: XpEventType.taskComplete,
-        xpAmount: 20,
-        taskId: taskId,
+        eventType: XpEventType.todaysFiveComplete,
+        xpAmount: 30,
         date: '2025-01-01',
       );
-      // Award today's event via provider
-      await provider.awardXp(XpEventType.taskComplete, 20, taskId: taskId);
-      expect(provider.totalXp, 40);
+      await provider.awardXp(XpEventType.workedOn, 10, taskId: taskId);
+      await provider.awardXp(XpEventType.todaysFiveComplete, 30);
 
-      // Revoke only removes today's
-      await provider.revokeXp(XpEventType.taskComplete, taskId);
-      expect(provider.totalXp, 20); // past event survives
+      await provider.revokeXpForToday(XpEventType.todaysFiveComplete);
+      expect(provider.totalXp, 40);
     });
   });
 
@@ -258,7 +199,6 @@ void main() {
     // Baseline: fresh provider has zero weekly data
     test('starts with zero weekly data', () {
       expect(provider.weeklyXp, List.filled(7, 0));
-      expect(provider.weeklyCompletions, List.filled(7, 0));
       expect(provider.weekActiveDays, 0);
     });
   });

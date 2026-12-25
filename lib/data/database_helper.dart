@@ -3683,16 +3683,21 @@ class DatabaseHelper {
     return _uuid.v5(Namespace.url.value, '$eventType|$taskKey|$date');
   }
 
-  /// Deletes XP event(s) for a specific task, event type, and date.
-  /// Used for undo (e.g. uncompleting a task revokes the XP).
-  Future<int> deleteXpEventsForTask(int taskId, String eventType, String date) {
+  /// Deletes the [eventType] XP event(s) of [taskId] on [date], or on every
+  /// date when [date] is null. Used for undo (e.g. uncompleting a task
+  /// revokes the XP).
+  Future<int> deleteXpEventsForTask(int taskId, String eventType, String? date) {
+    if (date == null) {
+      return _deleteXpEventsAndQueue(
+          'task_id = ? AND event_type = ?', [taskId, eventType]);
+    }
     return _deleteXpEventsAndQueue(
         'task_id = ? AND event_type = ? AND date = ?',
         [taskId, eventType, date]);
   }
 
   Future<int> deleteStartXpForTask(int taskId, int startedAt) {
-    final date = _dateKeyFromEpoch(startedAt);
+    final date = _dateKey(DateTime.fromMillisecondsSinceEpoch(startedAt));
     // Start and completion can share bonus rows on the same day.
     return _deleteXpEventsAndQueue('''
       task_id = ? AND date = ? AND (
@@ -3710,28 +3715,24 @@ class DatabaseHelper {
     ]);
   }
 
-  /// Deletes all XP bonus events for a task on a given date (all bonus types).
-  Future<int> deleteXpBonusesForTask(int taskId, String date) {
+  /// Deletes the task-less [eventType] XP event on [date], such as the "all
+  /// Today's 5 complete" bonus.
+  Future<int> deleteXpEventForDay(String eventType, String date) {
     return _deleteXpEventsAndQueue(
-        'task_id = ? AND date = ? AND event_type IN (?, ?)', [
-      taskId, date,
-      XpEventType.todaysFiveBonus,
-      XpEventType.highPriorityBonus,
-    ]);
+        'task_id IS NULL AND event_type = ? AND date = ?', [eventType, date]);
   }
 
   /// Deletes the XP events matching [where] and queues a removal for each, so
   /// the push tombstones them in Firestore and other devices drop them too.
+  ///
+  /// A day left with only its streak bonus loses the bonus as well, so marking
+  /// a task "Done today" and undoing it earns nothing.
   Future<int> _deleteXpEventsAndQueue(String where, List<Object?> args) async {
     final db = await database;
     return db.transaction((txn) async {
-      final rows = await txn.query('xp_events',
-          columns: ['sync_id'], where: where, whereArgs: args);
-      final deleted = await txn.delete('xp_events', where: where, whereArgs: args);
       final now = DateTime.now().millisecondsSinceEpoch;
-      for (final row in rows) {
-        final syncId = row['sync_id'] as String?;
-        if (syncId == null) continue;
+      Future<void> queueRemoval(String? syncId) async {
+        if (syncId == null) return;
         await txn.delete('sync_queue',
             where: "entity_type = 'xp_event' AND action = 'add' AND key1 = ?",
             whereArgs: [syncId]);
@@ -3739,6 +3740,32 @@ class DatabaseHelper {
           'entity_type': 'xp_event', 'action': 'remove', 'key1': syncId,
           'key2': '', 'created_at': now,
         });
+      }
+
+      final rows = await txn.query('xp_events',
+          columns: ['sync_id', 'date'], where: where, whereArgs: args);
+      final deleted = await txn.delete('xp_events', where: where, whereArgs: args);
+      for (final row in rows) {
+        await queueRemoval(row['sync_id'] as String?);
+      }
+
+      for (final date in rows.map((r) => r['date'] as String).toSet()) {
+        final otherXp = await txn.query('xp_events',
+            columns: ['id'],
+            where: 'date = ? AND event_type != ?',
+            whereArgs: [date, XpEventType.streakBonus],
+            limit: 1);
+        if (otherXp.isNotEmpty) continue;
+        final streakRows = await txn.query('xp_events',
+            columns: ['sync_id'],
+            where: 'date = ? AND event_type = ?',
+            whereArgs: [date, XpEventType.streakBonus]);
+        await txn.delete('xp_events',
+            where: 'date = ? AND event_type = ?',
+            whereArgs: [date, XpEventType.streakBonus]);
+        for (final row in streakRows) {
+          await queueRemoval(row['sync_id'] as String?);
+        }
       }
       return deleted;
     });
@@ -3752,35 +3779,16 @@ class DatabaseHelper {
     return (result.first['total'] as int?) ?? 0;
   }
 
-  /// Returns daily XP sums for a week (Mon–Sun).
-  /// [mondayDate] is the Monday in YYYY-MM-DD format.
-  /// Returns a list of 7 ints (index 0 = Monday).
-  Future<List<int>> getXpForWeek(String mondayDate) async {
-    final monday = DateTime.parse(mondayDate);
-    final sunday = monday.add(const Duration(days: 6));
-    final sundayDate = _dateKey(sunday);
-
+  /// Returns the XP earned on [date] (YYYY-MM-DD).
+  Future<int> getXpForDate(String date) async {
     final db = await database;
-    final rows = await db.rawQuery('''
-      SELECT date, SUM(xp_amount) AS total
-      FROM xp_events
-      WHERE date >= ? AND date <= ?
-      GROUP BY date
-      ORDER BY date ASC
-    ''', [mondayDate, sundayDate]);
-
-    final weekXp = List.filled(7, 0);
-    for (final row in rows) {
-      final date = DateTime.parse(row['date'] as String);
-      final dayIndex = date.weekday - 1; // Monday=0, Sunday=6
-      weekXp[dayIndex] = (row['total'] as int?) ?? 0;
-    }
-    return weekXp;
+    final result = await db.rawQuery(
+      'SELECT COALESCE(SUM(xp_amount), 0) AS total FROM xp_events WHERE date = ?',
+      [date]);
+    return (result.first['total'] as int?) ?? 0;
   }
 
-  /// Returns daily completion + worked-on counts for a week (Mon–Sun).
-  /// Counts tasks completed (completed_at) OR worked on (last_worked_at) each day.
-  /// Returns a list of 7 ints (index 0 = Monday).
+  /// Returns daily task completion counts for the week starting on [mondayDate].
   Future<List<int>> getCompletionsForWeek(String mondayDate) async {
     final monday = DateTime.parse(mondayDate);
     final mondayMs = monday.millisecondsSinceEpoch;
@@ -3820,6 +3828,32 @@ class DatabaseHelper {
       if (idx >= 0 && idx < 7) weekCounts[idx] += (row['cnt'] as int?) ?? 0;
     }
     return weekCounts;
+  }
+
+  /// Returns daily XP sums for a week (Mon–Sun).
+  /// [mondayDate] is the Monday in YYYY-MM-DD format.
+  /// Returns a list of 7 ints (index 0 = Monday).
+  Future<List<int>> getXpForWeek(String mondayDate) async {
+    final monday = DateTime.parse(mondayDate);
+    final sunday = monday.add(const Duration(days: 6));
+    final sundayDate = _dateKey(sunday);
+
+    final db = await database;
+    final rows = await db.rawQuery('''
+      SELECT date, SUM(xp_amount) AS total
+      FROM xp_events
+      WHERE date >= ? AND date <= ?
+      GROUP BY date
+      ORDER BY date ASC
+    ''', [mondayDate, sundayDate]);
+
+    final weekXp = List.filled(7, 0);
+    for (final row in rows) {
+      final date = DateTime.parse(row['date'] as String);
+      final dayIndex = date.weekday - 1; // Monday=0, Sunday=6
+      weekXp[dayIndex] = (row['total'] as int?) ?? 0;
+    }
+    return weekXp;
   }
 
   /// Returns current and best active-day streaks.
@@ -3883,86 +3917,39 @@ class DatabaseHelper {
     return (result.first['cnt'] as int?) ?? 0;
   }
 
-  /// Backfills XP events from historical task and Today's 5 data.
+  /// Awards the streak bonus for [date] if that day continues a streak and
+  /// has no bonus yet. Call after awarding any other XP on [date].
   ///
-  /// Safe to run more than once and on more than one device: every event gets
-  /// the same sync id that [insertXpEvent] would give it (see [_xpEventSyncId]),
-  /// so an event that already exists — earned live, pulled from another
-  /// device, or backfilled before — is skipped instead of duplicated.
-  Future<void> backfillXpEvents() async {
+  /// The streak is the run of consecutive days, ending on [date], that each
+  /// have XP besides a streak bonus. For example, XP on Monday, Tuesday and
+  /// Wednesday makes Wednesday day 3 of a streak, worth
+  /// `XpAmounts.streakBonusFor(3)` = 3 XP.
+  Future<void> awardStreakBonusIfDue(String date) async {
     final db = await database;
     await db.transaction((txn) async {
-      // 1. Task completions → task_complete (20 XP each)
-      //    Cross-reference todays_five_state to award the Today's 5 bonus.
-      final completedTasks = await txn.rawQuery('''
-        SELECT id, completed_at, priority FROM tasks WHERE completed_at IS NOT NULL
-      ''');
-      for (final task in completedTasks) {
-        final taskId = task['id'] as int;
-        final completedAt = task['completed_at'] as int;
-        final date = _dateKeyFromEpoch(completedAt);
-        final priority = (task['priority'] as int?) ?? 0;
+      final existing = await txn.query('xp_events',
+          columns: ['id'],
+          where: 'event_type = ? AND date = ?',
+          whereArgs: [XpEventType.streakBonus, date]);
+      if (existing.isNotEmpty) return;
 
-        await _insertXpEventTxn(txn, XpEventType.taskComplete,
-            XpAmounts.taskComplete, taskId, date);
-
-        // High priority bonus
-        if (priority == 1) {
-          await _insertXpEventTxn(txn, XpEventType.highPriorityBonus,
-              XpAmounts.highPriorityBonus, taskId, date);
-        }
-
-        // Check if this task was in Today's 5 on its completion date
-        // Bug fix: previously completions from Today's 5 didn't get bonus XP
-        // during backfill. Now we cross-reference todays_five_state for accuracy.
-        final todaysFiveCheck = await txn.rawQuery('''
-          SELECT 1 FROM todays_five_state
-          WHERE task_id = ? AND date = ?
-        ''', [taskId, date]);
-        if (todaysFiveCheck.isNotEmpty) {
-          await _insertXpEventTxn(txn, XpEventType.todaysFiveBonus,
-              XpAmounts.todaysFiveBonus, taskId, date);
-        }
+      final rows = await txn.rawQuery('''
+        SELECT DISTINCT date FROM xp_events
+        WHERE event_type != ? AND date <= ?
+        ORDER BY date DESC
+      ''', [XpEventType.streakBonus, date]);
+      var streakDays = 0;
+      var expected = DateTime.parse(date);
+      for (final row in rows) {
+        if (row['date'] != _dateKey(expected)) break;
+        streakDays++;
+        expected = expected.subtract(const Duration(days: 1));
       }
 
-      // 2. Task starts → task_started (5 XP each, only non-completed)
-      final startedTasks = await txn.rawQuery('''
-        SELECT id, started_at, priority FROM tasks
-        WHERE started_at IS NOT NULL AND completed_at IS NULL
-      ''');
-      for (final task in startedTasks) {
-        final startedAt = task['started_at'] as int;
-        await _insertXpEventTxn(txn, XpEventType.taskStarted,
-            XpAmounts.taskStarted, task['id'] as int,
-            _dateKeyFromEpoch(startedAt));
-      }
-
-      // 3. Today's 5 worked-on → worked_on (10 XP each)
-      final workedOnRows = await txn.rawQuery('''
-        SELECT DISTINCT task_id, date FROM todays_five_state WHERE is_worked_on = 1
-      ''');
-      for (final row in workedOnRows) {
-        final taskId = row['task_id'] as int;
-        final date = row['date'] as String;
+      final bonus = XpAmounts.streakBonusFor(streakDays);
+      if (bonus > 0) {
         await _insertXpEventTxn(
-            txn, XpEventType.workedOn, XpAmounts.workedOn, taskId, date);
-        // Today's 5 bonus (it was in Today's 5 since it's in todays_five_state)
-        await _insertXpEventTxn(txn, XpEventType.todaysFiveBonus,
-            XpAmounts.todaysFiveBonus, taskId, date);
-      }
-
-      // 4. Today's 5 all-complete days → todays_five_complete (30 XP each)
-      //    A day counts as "all complete" if every task in the selection is
-      //    either completed or worked-on.
-      final allCompleteDays = await txn.rawQuery('''
-        SELECT date FROM todays_five_state
-        GROUP BY date
-        HAVING COUNT(*) >= 5
-          AND COUNT(*) = SUM(CASE WHEN is_completed = 1 OR is_worked_on = 1 THEN 1 ELSE 0 END)
-      ''');
-      for (final row in allCompleteDays) {
-        await _insertXpEventTxn(txn, XpEventType.todaysFiveComplete,
-            XpAmounts.allTodaysFiveComplete, null, row['date'] as String);
+            txn, XpEventType.streakBonus, bonus, null, date);
       }
     });
   }
@@ -4029,11 +4016,16 @@ class DatabaseHelper {
     return rows.first;
   }
 
-  /// Returns all XP event sync_ids (for reconciliation during pull).
-  Future<Set<String>> getAllXpEventSyncIds() async {
+  /// Returns XP event sync_ids (for reconciliation during pull): all of them,
+  /// or only events dated on or after [sinceDate] (YYYY-MM-DD).
+  Future<Set<String>> getAllXpEventSyncIds({String? sinceDate}) async {
     final db = await database;
-    final rows = await db.rawQuery(
-      'SELECT sync_id FROM xp_events WHERE sync_id IS NOT NULL');
+    final rows = sinceDate == null
+        ? await db.rawQuery(
+            'SELECT sync_id FROM xp_events WHERE sync_id IS NOT NULL')
+        : await db.rawQuery(
+            'SELECT sync_id FROM xp_events WHERE sync_id IS NOT NULL AND date >= ?',
+            [sinceDate]);
     return rows.map((r) => r['sync_id'] as String).toSet();
   }
 
@@ -4045,12 +4037,6 @@ class DatabaseHelper {
     final deleted = await db.delete('xp_events',
         where: 'sync_id = ?', whereArgs: [syncId]);
     return deleted > 0;
-  }
-
-  /// Returns YYYY-MM-DD date key from epoch milliseconds.
-  static String _dateKeyFromEpoch(int epochMs) {
-    final dt = DateTime.fromMillisecondsSinceEpoch(epochMs);
-    return _dateKey(dt);
   }
 
   /// Returns YYYY-MM-DD date key from DateTime.

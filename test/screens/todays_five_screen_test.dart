@@ -67,9 +67,7 @@ void main() {
     await db.reset();
     await db.database;
     provider = TaskProvider();
-    SharedPreferences.setMockInitialValues({
-      'progression_backfill_done': true,
-    });
+    SharedPreferences.setMockInitialValues({});
   });
 
   tearDown(() async {
@@ -651,7 +649,6 @@ void main() {
         'todays5_ids': [id1.toString(), id2.toString(), id3.toString()],
         'todays5_completed': [id1.toString()],
         'todays5_worked_on': [id1.toString()],
-        'progression_backfill_done': true,
       });
 
       await pumpAndLoad(tester, buildTestWidget());

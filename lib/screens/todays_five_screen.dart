@@ -374,7 +374,10 @@ class TodaysFiveScreenState extends State<TodaysFiveScreen>
     final allLeaves = await provider.getAllLeafTasks();
     final leafById = {for (final leaf in allLeaves) leaf.id!: leaf};
     final refreshed = <Task>[];
-    for (final t in _todaysTasks) {
+    // Walk a copy: this loop awaits a DB read for each non-leaf, and a restore
+    // running at the same time can remove a task from _todaysTasks in between.
+    // Walking _todaysTasks itself throws ConcurrentModificationError then.
+    for (final t in List.of(_todaysTasks)) {
       if (leafById.containsKey(t.id)) {
         // Still a leaf — getAllLeafTasks just read it fresh.
         final fresh = leafById[t.id];
@@ -807,19 +810,8 @@ class TodaysFiveScreenState extends State<TodaysFiveScreen>
 
   Future<void> _markInProgress(Task task) async {
     final provider = context.read<TaskProvider>();
-    final progression = context.read<ProgressionProvider>();
-    // Skip default XP in startTask — award with Today's 5 bonuses here
-    await provider.startTask(task.id!, awardXp: false);
+    await provider.startTask(task.id!);
     await _refreshTaskSnapshot(task.id!);
-    if (!mounted) return;
-    // Award XP for starting with Today's 5 bonuses
-    await progression.awardXpWithBonuses(
-      eventType: XpEventType.taskStarted,
-      baseXp: XpAmounts.taskStarted,
-      taskId: task.id!,
-      isInTodaysFive: true,
-      isHighPriority: task.priority == 1,
-    );
     if (!mounted) return;
     setState(() {});
     ScaffoldMessenger.of(context).clearSnackBars();
@@ -828,28 +820,19 @@ class TodaysFiveScreenState extends State<TodaysFiveScreen>
 
   /// Runs the shared "Done today" / "Done for good!" action for [task] and
   /// keeps its [DoneOutcome], so tapping the done card later can reverse it.
-  /// Awards XP (with Today's 5 bonuses) when the mark lands; the snackbar's
-  /// undo revokes it.
+  /// TaskProvider awards the task's XP; this adds the "all Today's 5
+  /// complete" bonus when the last one is done, and takes it back on undo.
   Future<void> _markTaskDone(Task task, DoneChoice choice) async {
     final id = task.id!;
     final workedOn = choice == DoneChoice.today;
     final progression = context.read<ProgressionProvider>();
-    final eventType =
-        workedOn ? XpEventType.workedOn : XpEventType.taskComplete;
     Future<void> onChanged(bool isDone) async {
       if (!mounted) return;
       if (isDone) {
         await _markDone(id, workedOn: workedOn);
-        await progression.awardXpWithBonuses(
-          eventType: eventType,
-          baseXp: workedOn ? XpAmounts.workedOn : XpAmounts.taskComplete,
-          taskId: id,
-          isInTodaysFive: true,
-          isHighPriority: task.priority == 1,
-        );
         _maybeAwardAllComplete(progression);
       } else {
-        await progression.revokeXp(eventType, id);
+        await progression.revokeXpForToday(XpEventType.todaysFiveComplete);
         await _unmarkDone(id, workedOn: workedOn);
       }
     }
@@ -946,9 +929,9 @@ class TodaysFiveScreenState extends State<TodaysFiveScreen>
     }
 
     if (!mounted) return;
-    final progression = context.read<ProgressionProvider>();
-    await progression.revokeXp(XpEventType.workedOn, task.id!);
-    await progression.revokeXp(XpEventType.taskComplete, task.id!);
+    await context
+        .read<ProgressionProvider>()
+        .revokeXpForToday(XpEventType.todaysFiveComplete);
     if (!mounted) return;
     await _unmarkDone(task.id!, workedOn: wasWorkedOn);
     if (!mounted) return;

@@ -94,6 +94,13 @@ class SyncService {
   static const _pushDebounceDelay = Duration(seconds: 5);
   static const _pullInterval = Duration(minutes: 5);
 
+  /// A forced full pull re-reads only the XP events dated within this many
+  /// days. XP events are never removed, so reading them all on every full
+  /// pull (~24 a day across two open devices) would pass Firestore's free
+  /// 50K reads/day within about a year. Changes to older events still arrive
+  /// through delta pulls; the first sync on a device reads them all.
+  static const _xpFullPullWindowDays = 30;
+
   /// [firestore] is injectable so tests can drive `pull`/`push` against a fake
   /// Firestore without real network/env config; production passes nothing.
   SyncService(this._authProvider, {FirestoreService? firestore})
@@ -613,6 +620,7 @@ class SyncService {
 
       final prefs = await SharedPreferences.getInstance();
       var lastSyncAt = prefs.getInt(_prefsKeyLastSyncAt);
+      final isFirstSync = lastSyncAt == null;
 
       // Full reconciliation (clear lastSyncAt) is forced in two cases, both of
       // which catch updates missed by delta pulls (e.g. when lastSyncAt advanced
@@ -875,16 +883,26 @@ class SyncService {
           }
         }
       } else {
-        final remoteXpEvents = (await _firestore.pullAllXpEvents(uid, idToken))
+        // The first sync reads all XP history; a forced full pull reads only
+        // the last _xpFullPullWindowDays days.
+        final sinceDate = isFirstSync
+            ? null
+            : dateKeyFor(DateTime.now()
+                .subtract(const Duration(days: _xpFullPullWindowDays)));
+        final remoteXpEvents = (await _firestore.pullAllXpEvents(
+                uid, idToken, sinceDate: sinceDate))
             .where((e) => e['deleted'] != true)
             .toList();
         for (final xpEvent in remoteXpEvents) {
           if (await _upsertRemoteXpEvent(xpEvent)) anyChange = true;
         }
-        // Remove local xp_events not in remote (skip pending push)
+        // Remove local xp_events not in remote (skip pending push). Only
+        // events inside the window are compared: older ones were not read,
+        // so their absence means nothing.
         final remoteXpEventIds =
             remoteXpEvents.map((e) => e['sync_id'] as String).toSet();
-        final localXpEventIds = await _db.getAllXpEventSyncIds();
+        final localXpEventIds =
+            await _db.getAllXpEventSyncIds(sinceDate: sinceDate);
         for (final localSyncId in localXpEventIds) {
           if (!remoteXpEventIds.contains(localSyncId) &&
               !pendingXpEventKeys.contains(localSyncId)) {

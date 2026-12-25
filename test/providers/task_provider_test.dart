@@ -4,7 +4,6 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:task_roulette/data/database_helper.dart';
 import 'package:task_roulette/data/xp_config.dart';
 import 'package:task_roulette/models/task.dart';
-import 'package:task_roulette/providers/progression_provider.dart';
 import 'package:task_roulette/providers/task_provider.dart';
 
 void main() {
@@ -71,58 +70,16 @@ void main() {
       expect(await db.getTotalXp(), 0);
     });
 
-    test('restarting clears leftover start XP without affecting another task',
-        () async {
-      final now = DateTime.now();
-      final date = now.toIso8601String().substring(0, 10);
-      final taskId = await db.insertTask(Task(name: 'Previously stopped'));
-      final otherId = await db.insertTask(Task(name: 'Another task'));
-      await db.insertXpEvent(
-        eventType: XpEventType.workedOn,
-        xpAmount: XpAmounts.workedOn,
-        taskId: otherId,
-        date: date,
-      );
-      await db.insertXpEvent(
-        eventType: XpEventType.taskStarted,
-        xpAmount: XpAmounts.taskStarted,
-        taskId: taskId,
-        date: date,
-      );
-      final progression = ProgressionProvider();
-      addTearDown(progression.dispose);
-      expect(await db.getTotalXp(), 15);
-
-      await provider.startTask(taskId, awardXp: false);
-      await progression.awardXpWithBonuses(
-        eventType: XpEventType.taskStarted,
-        baseXp: XpAmounts.taskStarted,
-        taskId: taskId,
-        isInTodaysFive: true,
-        isHighPriority: false,
-      );
-      expect(await db.getTotalXp(), 20);
-
-      await provider.unstartTask(taskId, revokeStartXp: true);
-      expect(await db.getTotalXp(), 10);
-    });
-
     test(
-      'starting a priority task reports its start XP and priority',
+      'starting a priority task awards start XP and the priority bonus',
       () async {
         final taskId = await db.insertTask(
           Task(name: 'Priority task', priority: 1),
         );
-        final events = <(String, int, int?, bool)>[];
-        provider.onXpEarned = (type, amount, id, {isHighPriority = false}) {
-          events.add((type, amount, id, isHighPriority));
-        };
-
         await provider.startTask(taskId);
 
-        expect(events, [
-          (XpEventType.taskStarted, XpAmounts.taskStarted, taskId, true),
-        ]);
+        expect(await db.getTotalXp(),
+            XpAmounts.taskStarted + XpAmounts.highPriorityBonus);
       },
     );
 
@@ -130,13 +87,10 @@ void main() {
       'a start on behalf of Today updates the task without start XP',
       () async {
         final taskId = await db.insertTask(Task(name: 'Task finished today'));
-        provider.onXpEarned = (type, amount, id, {isHighPriority = false}) {
-          fail('Unexpected XP event: $type');
-        };
-
         await provider.startTask(taskId, awardXp: false);
 
         expect((await db.getTaskById(taskId))!.startedAt, isNotNull);
+        expect(await db.getTotalXp(), 0);
       },
     );
   });

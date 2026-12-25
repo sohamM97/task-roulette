@@ -113,13 +113,41 @@ void main() {
       expect(XpAmounts.todaysFiveBonus, greaterThan(0));
       expect(XpAmounts.highPriorityBonus, greaterThan(0));
       expect(XpAmounts.allTodaysFiveComplete, greaterThan(0));
-      expect(XpAmounts.streakBonus, greaterThan(0));
+      expect(XpAmounts.streakBonusPerDay, greaterThan(0));
     });
 
     // Mechanism: task_complete > worked_on > task_started (reward hierarchy)
     test('XP values follow expected hierarchy', () {
       expect(XpAmounts.taskComplete, greaterThan(XpAmounts.workedOn));
       expect(XpAmounts.workedOn, greaterThan(XpAmounts.taskStarted));
+    });
+  });
+
+  group('XpAmounts.streakBonusFor', () {
+    test('is 0 on the first day, then the streak length up to 30', () {
+      expect(XpAmounts.streakBonusFor(1), 0);
+      expect(XpAmounts.streakBonusFor(2), 2);
+      expect(XpAmounts.streakBonusFor(10), 10);
+      expect(XpAmounts.streakBonusFor(30), 30);
+      expect(XpAmounts.streakBonusFor(45), 30);
+    });
+  });
+
+  group('XpAmounts.forTaskAction', () {
+    test('adds no bonus when none applies', () {
+      expect(
+          XpAmounts.forTaskAction(XpAmounts.taskComplete,
+              isInTodaysFive: false, isHighPriority: false),
+          XpAmounts.taskComplete);
+    });
+
+    test('stacks the Today\'s 5 and priority bonuses', () {
+      expect(
+          XpAmounts.forTaskAction(XpAmounts.taskComplete,
+              isInTodaysFive: true, isHighPriority: true),
+          XpAmounts.taskComplete +
+              XpAmounts.todaysFiveBonus +
+              XpAmounts.highPriorityBonus);
     });
   });
 }
