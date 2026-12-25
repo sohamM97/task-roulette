@@ -217,94 +217,46 @@ void main() {
     });
   });
 
-  group('getActiveDaysStreak', () {
-    // Edge case: no events returns 0/0
-    test('returns 0/0 when no events', () async {
-      final streak = await db.getActiveDaysStreak();
-      expect(streak.current, 0);
-      expect(streak.best, 0);
-    });
-
-    // Mechanism: single day today gives streak of 1
-    test('single event today gives current streak of 1', () async {
-      final today = DateTime.now();
-      final dateKey = _dateKey(today);
+  group('getRecentWins', () {
+    Future<int> win(String name, String eventType, int xp, String date) async {
+      final taskId = await db.insertTask(Task(name: name));
       await db.insertXpEvent(
-        eventType: XpEventType.taskComplete,
-        xpAmount: 20,
-        date: dateKey,
-      );
-      final streak = await db.getActiveDaysStreak();
-      expect(streak.current, 1);
-      expect(streak.best, 1);
+          eventType: eventType, xpAmount: xp, taskId: taskId, date: date);
+      return taskId;
+    }
+
+    test('lists "Done today" and "Done for good" tasks, newest first',
+        () async {
+      await win('Report', XpEventType.workedOn, 10, '2026-01-05');
+      await win('Taxes', XpEventType.taskComplete, 20, '2026-01-06');
+
+      final wins = await db.getRecentWins(limit: 5);
+      expect(wins, [
+        (taskName: 'Taxes', finished: true, xp: 20, date: '2026-01-06'),
+        (taskName: 'Report', finished: false, xp: 10, date: '2026-01-05'),
+      ]);
     });
 
-    // Mechanism: consecutive days build streak
-    test('consecutive days build streak', () async {
-      final today = DateTime.now();
-      for (var i = 0; i < 5; i++) {
-        final date = today.subtract(Duration(days: i));
-        await db.insertXpEvent(
-          eventType: XpEventType.taskComplete,
-          xpAmount: 20,
-            date: _dateKey(date),
-        );
+    // Edge case: these events are not a task the user finished or worked on
+    test('leaves out started tasks, bonuses and deleted tasks', () async {
+      await win('Only started', XpEventType.taskStarted, 5, '2026-01-05');
+      await db.insertXpEvent(
+          eventType: XpEventType.todaysFiveComplete,
+          xpAmount: 30,
+          date: '2026-01-05');
+      final deleted =
+          await win('Deleted', XpEventType.workedOn, 10, '2026-01-05');
+      await db.deleteTaskWithRelationships(deleted);
+
+      expect(await db.getRecentWins(limit: 5), isEmpty);
+    });
+
+    test('returns at most the limit', () async {
+      for (var i = 1; i <= 4; i++) {
+        await win('Task $i', XpEventType.workedOn, 10, '2026-01-0$i');
       }
-      final streak = await db.getActiveDaysStreak();
-      expect(streak.current, 5);
-      expect(streak.best, 5);
-    });
-
-    // Mechanism: gap breaks current streak but best is preserved
-    test('gap breaks current streak, best streak preserved', () async {
-      final today = DateTime.now();
-      // Today and yesterday (current streak = 2)
-      await db.insertXpEvent(
-        eventType: XpEventType.taskComplete,
-        xpAmount: 20,
-        date: _dateKey(today),
-      );
-      await db.insertXpEvent(
-        eventType: XpEventType.taskComplete,
-        xpAmount: 20,
-        date: _dateKey(today.subtract(const Duration(days: 1))),
-      );
-      // Skip a day, then 4 consecutive days (old best = 4)
-      for (var i = 3; i < 7; i++) {
-        await db.insertXpEvent(
-          eventType: XpEventType.taskComplete,
-          xpAmount: 20,
-            date: _dateKey(today.subtract(Duration(days: i))),
-        );
-      }
-      final streak = await db.getActiveDaysStreak();
-      expect(streak.current, 2);
-      expect(streak.best, 4);
-    });
-
-    // Mechanism: yesterday grace period — event only yesterday counts as streak of 1
-    test('yesterday-only event counts as current streak of 1', () async {
-      final yesterday = DateTime.now().subtract(const Duration(days: 1));
-      await db.insertXpEvent(
-        eventType: XpEventType.taskComplete,
-        xpAmount: 20,
-        date: _dateKey(yesterday),
-      );
-      final streak = await db.getActiveDaysStreak();
-      expect(streak.current, 1);
-    });
-
-    // Mechanism: event only 2 days ago — no current streak
-    test('event only 2 days ago gives current streak of 0', () async {
-      final twoDaysAgo = DateTime.now().subtract(const Duration(days: 2));
-      await db.insertXpEvent(
-        eventType: XpEventType.taskComplete,
-        xpAmount: 20,
-        date: _dateKey(twoDaysAgo),
-      );
-      final streak = await db.getActiveDaysStreak();
-      expect(streak.current, 0);
-      expect(streak.best, 1);
+      final wins = await db.getRecentWins(limit: 3);
+      expect(wins.map((w) => w.taskName), ['Task 4', 'Task 3', 'Task 2']);
     });
   });
 
@@ -458,46 +410,6 @@ void main() {
     });
   });
 
-  group('awardStreakBonusIfDue', () {
-    Future<void> activeOn(List<String> dates) async {
-      for (final date in dates) {
-        await db.insertXpEvent(
-            eventType: XpEventType.workedOn, xpAmount: 10, date: date);
-      }
-    }
-
-    // Mechanism: the run of days with XP sets the bonus
-    test('awards the streak length in XP', () async {
-      await activeOn(['2026-10-05', '2026-10-06', '2026-10-07']);
-      await db.awardStreakBonusIfDue('2026-10-07');
-      expect(await db.getXpForDate('2026-10-07'), 10 + 3);
-    });
-
-    // Mechanism: a gap day ends the streak
-    test('counts only the days since the last gap', () async {
-      await activeOn(['2026-10-03', '2026-10-06', '2026-10-07']);
-      await db.awardStreakBonusIfDue('2026-10-07');
-      expect(await db.getXpForDate('2026-10-07'), 10 + 2);
-    });
-
-    // Edge case: a streak bonus alone does not make a day count
-    test('a day with only a streak bonus does not extend the streak',
-        () async {
-      await db.insertXpEvent(
-          eventType: XpEventType.streakBonus, xpAmount: 2, date: '2026-10-06');
-      await activeOn(['2026-10-07']);
-      await db.awardStreakBonusIfDue('2026-10-07');
-      expect(await db.getXpForDate('2026-10-07'), 10);
-    });
-
-    // Edge case: nothing to award on a day with no XP
-    test('awards nothing on a day without XP', () async {
-      await activeOn(['2026-10-06']);
-      await db.awardStreakBonusIfDue('2026-10-07');
-      expect(await db.getXpForDate('2026-10-07'), 0);
-    });
-  });
-
   group('one event per action per day', () {
     // Two devices that award the same action on the same day write the same
     // sync id, so syncing both keeps one event.
@@ -550,11 +462,4 @@ void main() {
       expect(total, 20);
     });
   });
-}
-
-/// Helper to format DateTime as YYYY-MM-DD.
-String _dateKey(DateTime dt) {
-  return '${dt.year.toString().padLeft(4, '0')}-'
-      '${dt.month.toString().padLeft(2, '0')}-'
-      '${dt.day.toString().padLeft(2, '0')}';
 }

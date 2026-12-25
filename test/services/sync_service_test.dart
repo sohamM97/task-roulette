@@ -2003,7 +2003,7 @@ void main() {
       // write per event per push.
       SharedPreferences.setMockInitialValues({});
       await db.insertXpEvent(
-          eventType: 'streak_bonus', xpAmount: 5, date: '2026-10-06');
+          eventType: 'todays_five_complete', xpAmount: 5, date: '2026-10-06');
       final fakeFs = _FakeFirestoreService();
       final sync = SyncService(_FakeAuthProvider(), firestore: fakeFs);
 
@@ -2020,7 +2020,7 @@ void main() {
       // the debounced push was wiped.
       SharedPreferences.setMockInitialValues({'sync_last_sync_at': 1000});
       await db.insertXpEvent(
-          eventType: 'streak_bonus', xpAmount: 5, date: '2026-10-06');
+          eventType: 'todays_five_complete', xpAmount: 5, date: '2026-10-06');
       final sync = SyncService(_FakeAuthProvider(),
           firestore: _FakeFirestoreService());
 
@@ -2034,7 +2034,7 @@ void main() {
       SharedPreferences.setMockInitialValues({'sync_last_sync_at': 1000});
       await db.upsertXpEventFromRemote(
         syncId: 'gone',
-        eventType: 'streak_bonus',
+        eventType: 'todays_five_complete',
         xpAmount: 5,
         date: '2026-10-06',
         createdAt: 1,
@@ -2090,7 +2090,7 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       await db.upsertXpEventFromRemote(
         syncId: 'gone',
-        eventType: 'streak_bonus',
+        eventType: 'todays_five_complete',
         xpAmount: 5,
         date: '2026-10-06',
         createdAt: 1,
@@ -2099,7 +2099,7 @@ void main() {
         ..allXpEvents = [
           {
             'sync_id': 'gone',
-            'event_type': 'streak_bonus',
+            'event_type': 'todays_five_complete',
             'xp_amount': 5,
             'task_sync_id': null,
             'date': '2026-10-06',
@@ -2120,7 +2120,7 @@ void main() {
       // cloud" kept local XP and the next push merged it into the cloud.
       SharedPreferences.setMockInitialValues({});
       await db.insertXpEvent(
-          eventType: 'streak_bonus', xpAmount: 5, date: '2026-10-06');
+          eventType: 'todays_five_complete', xpAmount: 5, date: '2026-10-06');
       final sync = SyncService(_FakeAuthProvider(),
           firestore: _FakeFirestoreService());
 

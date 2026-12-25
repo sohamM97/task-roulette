@@ -872,7 +872,6 @@ class TaskProvider extends ChangeNotifier {
       date: today,
     );
     await _updateAllCompleteBonus(taskId);
-    await _db.awardStreakBonusIfDue(today);
     onXpChanged?.call();
   }
 

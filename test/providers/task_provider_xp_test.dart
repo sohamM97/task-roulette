@@ -5,7 +5,8 @@ import 'package:task_roulette/data/database_helper.dart';
 import 'package:task_roulette/data/xp_config.dart';
 import 'package:task_roulette/models/task.dart';
 import 'package:task_roulette/providers/task_provider.dart';
-import 'package:task_roulette/utils/display_utils.dart' show todayDateKey;
+import 'package:task_roulette/utils/display_utils.dart'
+    show dateKeyFor, todayDateKey;
 
 /// XP is awarded and revoked by [TaskProvider], so every screen that starts,
 /// works on or completes a task (Starred, All Tasks, Today's 5, the archive)
@@ -265,81 +266,15 @@ void main() {
     });
   });
 
-  // Bug: XpAmounts held a streak bonus, but nothing ever awarded it.
-  // The bonus is 1 XP per day of the streak, from day 2, capped at 30.
-  group('streak bonus', () {
-    /// Date key [daysAgo] days before today, in the same format as
-    /// todayDateKey().
-    String dayKey(int daysAgo) {
-      final d = DateTime.now().subtract(Duration(days: daysAgo));
-      return '${d.year}-${d.month.toString().padLeft(2, '0')}-'
-          '${d.day.toString().padLeft(2, '0')}';
-    }
-
-    /// Records XP on each of the [days] days before today, as if the user
-    /// had been active on them.
-    Future<void> activeOnPastDays(int days) async {
-      for (var i = 1; i <= days; i++) {
-        await db.insertXpEvent(
-            eventType: XpEventType.workedOn, xpAmount: 10, date: dayKey(i));
-      }
-    }
-
-    Future<int> xpToday() async => (await db.getXpForDate(todayDateKey()));
-
-    test('no bonus on a day with no XP the day before', () async {
-      final id = await leaf();
-      await provider.markWorkedOn(id);
-      expect(await xpToday(), XpAmounts.workedOn);
-    });
-
-    test('the second day of a streak earns 2 XP', () async {
-      await activeOnPastDays(1);
-      final id = await leaf();
-      await provider.markWorkedOn(id);
-      expect(await xpToday(), XpAmounts.workedOn + 2);
-    });
-
-    test('the third day of a streak earns 3 XP', () async {
-      await activeOnPastDays(2);
-      final id = await leaf();
-      await provider.markWorkedOn(id);
-      expect(await xpToday(), XpAmounts.workedOn + 3);
-    });
-
-    test('the bonus stops growing at 30', () async {
-      await activeOnPastDays(39);
-      final id = await leaf();
-      await provider.markWorkedOn(id);
-      expect(await xpToday(), XpAmounts.workedOn + 30);
-    });
-
-    test('a second action on the same day adds no second bonus', () async {
-      await activeOnPastDays(1);
-      final a = await leaf();
-      final b = await leaf();
-      await provider.markWorkedOn(a);
-      await provider.markWorkedOn(b);
-      expect(await xpToday(), 2 * XpAmounts.workedOn + 2);
-    });
-
-    test('undoing the day\'s only action takes the bonus back too', () async {
-      // Otherwise "Done today" then undo would earn the bonus for nothing.
-      await activeOnPastDays(1);
-      final id = await leaf();
-      await provider.markWorkedOn(id);
-      await provider.unmarkWorkedOn(id);
-      expect(await xpToday(), 0);
-    });
-
-    test('undoing one of two actions keeps the bonus', () async {
-      await activeOnPastDays(1);
-      final a = await leaf();
-      final b = await leaf();
-      await provider.markWorkedOn(a);
-      await provider.markWorkedOn(b);
-      await provider.unmarkWorkedOn(a);
-      expect(await xpToday(), XpAmounts.workedOn + 2);
-    });
+  test('XP on the day before does not change what a task earns', () async {
+    // There is no streak bonus: a missed day must not cost any XP.
+    final yesterday = DateTime.now().subtract(const Duration(days: 1));
+    await db.insertXpEvent(
+        eventType: XpEventType.workedOn,
+        xpAmount: 10,
+        date: dateKeyFor(yesterday));
+    final id = await leaf();
+    await provider.markWorkedOn(id);
+    expect(await db.getXpForDate(todayDateKey()), XpAmounts.workedOn);
   });
 }

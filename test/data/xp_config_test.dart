@@ -113,7 +113,6 @@ void main() {
       expect(XpAmounts.todaysFiveBonus, greaterThan(0));
       expect(XpAmounts.highPriorityBonus, greaterThan(0));
       expect(XpAmounts.allTodaysFiveComplete, greaterThan(0));
-      expect(XpAmounts.streakBonusPerDay, greaterThan(0));
     });
 
     // Baseline: the amounts the user chose for each action
@@ -127,16 +126,6 @@ void main() {
     test('XP values follow expected hierarchy', () {
       expect(XpAmounts.taskComplete, greaterThan(XpAmounts.workedOn));
       expect(XpAmounts.workedOn, greaterThan(XpAmounts.taskStarted));
-    });
-  });
-
-  group('XpAmounts.streakBonusFor', () {
-    test('is 0 on the first day, then the streak length up to 30', () {
-      expect(XpAmounts.streakBonusFor(1), 0);
-      expect(XpAmounts.streakBonusFor(2), 2);
-      expect(XpAmounts.streakBonusFor(10), 10);
-      expect(XpAmounts.streakBonusFor(30), 30);
-      expect(XpAmounts.streakBonusFor(45), 30);
     });
   });
 

@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../data/xp_config.dart';
 import '../providers/progression_provider.dart';
 import '../providers/theme_provider.dart';
+import '../utils/display_utils.dart' show dateKeyFor;
 
 class StatsScreen extends StatefulWidget {
   const StatsScreen({super.key});
@@ -75,8 +76,10 @@ class StatsScreenState extends State<StatsScreen>
               _RankCard(provider: provider),
               const SizedBox(height: 16),
               _WeeklyActivityCard(provider: provider),
-              const SizedBox(height: 16),
-              _StreaksRow(provider: provider),
+              if (provider.recentWins.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                _RecentWinsCard(wins: provider.recentWins),
+              ],
             ],
           );
         },
@@ -231,6 +234,7 @@ class _WeeklyActivityCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final weekActiveDays = provider.weekActiveDays;
     final dailyXp = provider.weeklyXp;
     final maxCount = dailyXp.fold(0, (a, b) => a > b ? a : b);
     final today = DateTime.now().weekday - 1; // 0=Mon
@@ -252,12 +256,14 @@ class _WeeklyActivityCard extends StatelessWidget {
               '${provider.completedToday} completed today',
               style: Theme.of(context).textTheme.bodyMedium,
             ),
-            Text(
-              'Active ${provider.weekActiveDays} of 7 days',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: colorScheme.onSurfaceVariant,
+            if (weekActiveDays > 0)
+              Text(
+                'Active $weekActiveDays '
+                '${weekActiveDays == 1 ? 'day' : 'days'} this week',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                ),
               ),
-            ),
             const SizedBox(height: 16),
             // Bar chart
             SizedBox(
@@ -323,81 +329,81 @@ class _WeeklyActivityCard extends StatelessWidget {
   }
 }
 
-// --- Streaks Row ---
+// --- Recent Wins Card ---
 
-class _StreaksRow extends StatelessWidget {
-  const _StreaksRow({required this.provider});
-  final ProgressionProvider provider;
+/// Lists the latest tasks worked on or finished, with the XP each earned.
+class _RecentWinsCard extends StatelessWidget {
+  const _RecentWinsCard({required this.wins});
+  final List<RecentWin> wins;
 
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Expanded(
-          child: _StreakCard(
-            icon: Icons.local_fire_department,
-            iconColor: Colors.orange,
-            label: 'Current Streak',
-            value: provider.currentStreak,
-            suffix: provider.currentStreak == 1 ? 'day' : 'days',
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: _StreakCard(
-            icon: Icons.emoji_events,
-            iconColor: Colors.amber,
-            label: 'Best Streak',
-            value: provider.bestStreak,
-            suffix: provider.bestStreak == 1 ? 'day' : 'days',
-          ),
-        ),
-      ],
-    );
+  /// The day of a win: "Today", "Yesterday", or a date such as "Jan 5".
+  String _dayLabel(BuildContext context, String date) {
+    final now = DateTime.now();
+    if (date == dateKeyFor(now)) return 'Today';
+    if (date == dateKeyFor(DateTime(now.year, now.month, now.day - 1))) {
+      return 'Yesterday';
+    }
+    return MaterialLocalizations.of(context)
+        .formatShortMonthDay(DateTime.parse(date));
   }
-}
-
-class _StreakCard extends StatelessWidget {
-  const _StreakCard({
-    required this.icon,
-    required this.iconColor,
-    required this.label,
-    required this.value,
-    required this.suffix,
-  });
-
-  final IconData icon;
-  final Color iconColor;
-  final String label;
-  final int value;
-  final String suffix;
 
   @override
   Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    final colorScheme = Theme.of(context).colorScheme;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(icon, size: 32, color: iconColor),
-            const SizedBox(height: 8),
             Text(
-              '$value',
-              style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+              'Recent wins',
+              style: textTheme.titleMedium?.copyWith(
                 fontWeight: FontWeight.bold,
               ),
             ),
-            Text(
-              suffix,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 4),
-            Text(
-              label,
-              style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+            for (final win in wins)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Row(
+                  children: [
+                    Icon(
+                      win.finished ? Icons.check_circle : Icons.today,
+                      size: 20,
+                      color: colorScheme.primary,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            win.taskName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.bodyMedium,
+                          ),
+                          Text(
+                            '${win.finished ? 'Finished' : 'Worked on'} · '
+                            '${_dayLabel(context, win.date)}',
+                            style: textTheme.bodySmall?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Text(
+                      '+${win.xp} XP',
+                      style: textTheme.labelMedium?.copyWith(
+                        color: colorScheme.primary,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
           ],
         ),
       ),

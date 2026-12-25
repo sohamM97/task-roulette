@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:task_roulette/data/database_helper.dart';
 import 'package:task_roulette/data/xp_config.dart';
+import 'package:task_roulette/models/task.dart';
 import 'package:task_roulette/providers/progression_provider.dart';
 import 'package:task_roulette/providers/theme_provider.dart';
 import 'package:task_roulette/screens/stats_screen.dart';
@@ -49,6 +50,13 @@ void main() {
     );
   }
 
+  /// Makes the window tall enough to build the whole list, down to its last
+  /// card.
+  Future<void> useTallWindow(WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(400, 1200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+  }
+
   group('This Week chart', () {
     // Bug: the bars counted tasks from each task's latest "Done today" date,
     // so a task marked on two days counted only on the later one. The bars
@@ -63,6 +71,58 @@ void main() {
       await pumpStats(tester);
 
       expect(find.text('15'), findsOneWidget);
+    });
+  });
+
+  testWidgets('counts the active days this week and shows no streaks',
+      (tester) async {
+    await useTallWindow(tester);
+    await tester.runAsync(() => db.insertXpEvent(
+        eventType: XpEventType.workedOn, xpAmount: 10, date: todayDateKey()));
+
+    await pumpStats(tester);
+
+    expect(find.text('Active 1 day this week'), findsOneWidget);
+    expect(find.textContaining('Streak'), findsNothing);
+    expect(find.textContaining('of 7 days'), findsNothing);
+  });
+
+  group('Recent wins', () {
+    testWidgets('lists each task with what was done, when, and its XP',
+        (tester) async {
+      await useTallWindow(tester);
+      await tester.runAsync(() async {
+        final report = await db.insertTask(Task(name: 'Write report'));
+        await db.insertXpEvent(
+            eventType: XpEventType.workedOn,
+            xpAmount: 10,
+            taskId: report,
+            date: '2026-01-05');
+        final taxes = await db.insertTask(Task(name: 'File taxes'));
+        await db.insertXpEvent(
+            eventType: XpEventType.taskComplete,
+            xpAmount: 20,
+            taskId: taxes,
+            date: todayDateKey());
+      });
+
+      await pumpStats(tester);
+
+      expect(find.text('Recent wins'), findsOneWidget);
+      expect(find.text('File taxes'), findsOneWidget);
+      expect(find.text('Finished · Today'), findsOneWidget);
+      expect(find.text('+20 XP'), findsOneWidget);
+      expect(find.text('Write report'), findsOneWidget);
+      expect(find.text('Worked on · Jan 5'), findsOneWidget);
+      expect(find.text('+10 XP'), findsOneWidget);
+    });
+
+    testWidgets('is hidden before the first win', (tester) async {
+      await useTallWindow(tester);
+      await pumpStats(tester);
+
+      expect(find.text('Recent wins'), findsNothing);
+      expect(find.textContaining('this week'), findsNothing);
     });
   });
 }

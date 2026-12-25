@@ -4,8 +4,6 @@
 /// without touching business logic. Ranks use an exponential curve (~2x per tier).
 library;
 
-import 'dart:math';
-
 /// XP earned per action type.
 class XpAmounts {
   XpAmounts._();
@@ -21,8 +19,6 @@ class XpAmounts {
 
   // Special events
   static const allTodaysFiveComplete = 30; // All Today's 5 done
-  static const streakBonusPerDay = 1; // Per day of the current streak
-  static const maxStreakBonusDays = 30; // Streak days past this add no more
 
   /// XP for one task action: [base] plus its bonuses. For example, "Done
   /// for good" on a high-priority task in Today's 5 is 15 + 5 + 5 = 25.
@@ -31,13 +27,6 @@ class XpAmounts {
     return base +
         (isInTodaysFive ? todaysFiveBonus : 0) +
         (isHighPriority ? highPriorityBonus : 0);
-  }
-
-  /// Streak bonus for day [streakDays] of a streak: 1 XP per day, from day 2,
-  /// capped at day 30. Day 1 → 0, day 2 → 2, day 10 → 10, day 45 → 30.
-  static int streakBonusFor(int streakDays) {
-    if (streakDays < 2) return 0;
-    return streakBonusPerDay * min(streakDays, maxStreakBonusDays);
   }
 }
 
@@ -52,8 +41,11 @@ class XpEventType {
   static const taskComplete = 'task_complete';
   static const taskStarted = 'task_started';
   static const todaysFiveComplete = 'todays_five_complete';
-  static const streakBonus = 'streak_bonus';
 }
+
+/// One "Done today" or "Done for good" action, as listed on the Stats tab.
+/// [finished] is true for "Done for good". [date] is in YYYY-MM-DD format.
+typedef RecentWin = ({String taskName, bool finished, int xp, String date});
 
 /// The three class paths a user can choose from.
 enum RankClass {

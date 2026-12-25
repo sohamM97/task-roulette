@@ -3764,15 +3764,16 @@ class DatabaseHelper {
 
   /// Deletes the XP events matching [where] and queues a removal for each, so
   /// the push tombstones them in Firestore and other devices drop them too.
-  ///
-  /// A day left with only its streak bonus loses the bonus as well, so marking
-  /// a task "Done today" and undoing it earns nothing.
   Future<int> _deleteXpEventsAndQueue(String where, List<Object?> args) async {
     final db = await database;
     return db.transaction((txn) async {
       final now = DateTime.now().millisecondsSinceEpoch;
-      Future<void> queueRemoval(String? syncId) async {
-        if (syncId == null) return;
+      final rows = await txn.query('xp_events',
+          columns: ['sync_id'], where: where, whereArgs: args);
+      final deleted = await txn.delete('xp_events', where: where, whereArgs: args);
+      for (final row in rows) {
+        final syncId = row['sync_id'] as String?;
+        if (syncId == null) continue;
         await txn.delete('sync_queue',
             where: "entity_type = 'xp_event' AND action = 'add' AND key1 = ?",
             whereArgs: [syncId]);
@@ -3780,32 +3781,6 @@ class DatabaseHelper {
           'entity_type': 'xp_event', 'action': 'remove', 'key1': syncId,
           'key2': '', 'created_at': now,
         });
-      }
-
-      final rows = await txn.query('xp_events',
-          columns: ['sync_id', 'date'], where: where, whereArgs: args);
-      final deleted = await txn.delete('xp_events', where: where, whereArgs: args);
-      for (final row in rows) {
-        await queueRemoval(row['sync_id'] as String?);
-      }
-
-      for (final date in rows.map((r) => r['date'] as String).toSet()) {
-        final otherXp = await txn.query('xp_events',
-            columns: ['id'],
-            where: 'date = ? AND event_type != ?',
-            whereArgs: [date, XpEventType.streakBonus],
-            limit: 1);
-        if (otherXp.isNotEmpty) continue;
-        final streakRows = await txn.query('xp_events',
-            columns: ['sync_id'],
-            where: 'date = ? AND event_type = ?',
-            whereArgs: [date, XpEventType.streakBonus]);
-        await txn.delete('xp_events',
-            where: 'date = ? AND event_type = ?',
-            whereArgs: [date, XpEventType.streakBonus]);
-        for (final row in streakRows) {
-          await queueRemoval(row['sync_id'] as String?);
-        }
       }
       return deleted;
     });
@@ -3896,51 +3871,27 @@ class DatabaseHelper {
     return weekXp;
   }
 
-  /// Returns current and best active-day streaks.
-  /// An "active day" is any date with at least one xp_event.
-  Future<({int current, int best})> getActiveDaysStreak() async {
+  /// Returns the latest "Done today" and "Done for good" actions that earned
+  /// XP, newest first, at most [limit]. Actions on deleted tasks are left out.
+  Future<List<RecentWin>> getRecentWins({required int limit}) async {
     final db = await database;
     final rows = await db.rawQuery('''
-      SELECT DISTINCT date FROM xp_events ORDER BY date DESC
-    ''');
-
-    if (rows.isEmpty) return (current: 0, best: 0);
-
-    final dates = rows.map((r) => DateTime.parse(r['date'] as String)).toList();
-    final today = DateTime.now();
-    final todayKey = _dateKey(today);
-    final yesterdayKey = _dateKey(today.subtract(const Duration(days: 1)));
-
-    // Current streak: consecutive days ending today or yesterday (grace period)
-    var currentStreak = 0;
-    final firstDate = _dateKey(dates.first);
-    if (firstDate == todayKey || firstDate == yesterdayKey) {
-      currentStreak = 1;
-      for (var i = 1; i < dates.length; i++) {
-        final expected = dates[i - 1].subtract(const Duration(days: 1));
-        if (_dateKey(dates[i]) == _dateKey(expected)) {
-          currentStreak++;
-        } else {
-          break;
-        }
-      }
-    }
-
-    // Best streak: longest consecutive run in the full history
-    var bestStreak = 1;
-    var runLength = 1;
-    for (var i = 1; i < dates.length; i++) {
-      final expected = dates[i - 1].subtract(const Duration(days: 1));
-      if (_dateKey(dates[i]) == _dateKey(expected)) {
-        runLength++;
-        if (runLength > bestStreak) bestStreak = runLength;
-      } else {
-        runLength = 1;
-      }
-    }
-    if (currentStreak > bestStreak) bestStreak = currentStreak;
-
-    return (current: currentStreak, best: bestStreak);
+      SELECT t.name, xe.event_type, xe.xp_amount, xe.date
+      FROM xp_events xe
+      JOIN tasks t ON t.id = xe.task_id
+      WHERE xe.event_type IN (?, ?)
+      ORDER BY xe.created_at DESC, xe.id DESC
+      LIMIT ?
+    ''', [XpEventType.workedOn, XpEventType.taskComplete, limit]);
+    return [
+      for (final row in rows)
+        (
+          taskName: row['name'] as String,
+          finished: row['event_type'] == XpEventType.taskComplete,
+          xp: row['xp_amount'] as int,
+          date: row['date'] as String,
+        ),
+    ];
   }
 
   /// Returns number of active days in the given week (0–7).
@@ -3955,43 +3906,6 @@ class DatabaseHelper {
       WHERE date >= ? AND date <= ?
     ''', [mondayDate, sundayDate]);
     return (result.first['cnt'] as int?) ?? 0;
-  }
-
-  /// Awards the streak bonus for [date] if that day continues a streak and
-  /// has no bonus yet. Call after awarding any other XP on [date].
-  ///
-  /// The streak is the run of consecutive days, ending on [date], that each
-  /// have XP besides a streak bonus. For example, XP on Monday, Tuesday and
-  /// Wednesday makes Wednesday day 3 of a streak, worth
-  /// `XpAmounts.streakBonusFor(3)` = 3 XP.
-  Future<void> awardStreakBonusIfDue(String date) async {
-    final db = await database;
-    await db.transaction((txn) async {
-      final existing = await txn.query('xp_events',
-          columns: ['id'],
-          where: 'event_type = ? AND date = ?',
-          whereArgs: [XpEventType.streakBonus, date]);
-      if (existing.isNotEmpty) return;
-
-      final rows = await txn.rawQuery('''
-        SELECT DISTINCT date FROM xp_events
-        WHERE event_type != ? AND date <= ?
-        ORDER BY date DESC
-      ''', [XpEventType.streakBonus, date]);
-      var streakDays = 0;
-      var expected = DateTime.parse(date);
-      for (final row in rows) {
-        if (row['date'] != _dateKey(expected)) break;
-        streakDays++;
-        expected = expected.subtract(const Duration(days: 1));
-      }
-
-      final bonus = XpAmounts.streakBonusFor(streakDays);
-      if (bonus > 0) {
-        await _insertXpEventTxn(
-            txn, XpEventType.streakBonus, bonus, null, date);
-      }
-    });
   }
 
   /// Returns all XP events that have sync_ids (for Firestore push).

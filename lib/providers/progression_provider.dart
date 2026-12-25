@@ -3,7 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../data/database_helper.dart';
 import '../data/xp_config.dart';
 
-/// Manages XP, rank, streaks, and weekly stats for the progression system.
+/// Manages XP, rank, recent wins, and weekly stats for the progression system.
 ///
 /// Follows the same ChangeNotifier pattern as TaskProvider and ThemeProvider.
 /// Call [init] once on app startup (from _initAuth in main.dart).
@@ -39,11 +39,11 @@ class ProgressionProvider extends ChangeNotifier {
   bool _classChosen = false;
   bool get classChosen => _classChosen;
 
-  // --- Streaks ---
-  int _currentStreak = 0;
-  int _bestStreak = 0;
-  int get currentStreak => _currentStreak;
-  int get bestStreak => _bestStreak;
+  static const _recentWinsLimit = 5;
+  List<RecentWin> _recentWins = const [];
+
+  /// The latest tasks worked on or finished, newest first.
+  List<RecentWin> get recentWins => _recentWins;
 
   // --- Weekly stats ---
   int _completedToday = 0;
@@ -77,9 +77,7 @@ class ProgressionProvider extends ChangeNotifier {
     _totalXp = await _db.getTotalXp();
     _updateRank();
 
-    final streak = await _db.getActiveDaysStreak();
-    _currentStreak = streak.current;
-    _bestStreak = streak.best;
+    _recentWins = await _db.getRecentWins(limit: _recentWinsLimit);
 
     final monday = _currentMonday();
     final completions = await _db.getCompletionsForWeek(monday);
@@ -118,14 +116,12 @@ class ProgressionProvider extends ChangeNotifier {
   /// [xpAmount] is the XP to award.
   /// [taskId] is optional (null for special events like all-Today's-5-complete).
   Future<void> awardXp(String eventType, int xpAmount, {int? taskId}) async {
-    final date = _todayDateKey();
     await _db.insertXpEvent(
       eventType: eventType,
       xpAmount: xpAmount,
       taskId: taskId,
-      date: date,
+      date: _todayDateKey(),
     );
-    await _db.awardStreakBonusIfDue(date);
     await refresh();
   }
 

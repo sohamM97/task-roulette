@@ -39,8 +39,7 @@ void main() {
     test('starts with 0 XP and default rank', () {
       expect(provider.totalXp, 0);
       expect(provider.tierIndex, 0);
-      expect(provider.currentStreak, 0);
-      expect(provider.bestStreak, 0);
+      expect(provider.recentWins, isEmpty);
     });
 
     // XP counts from the day the feature launches: tasks completed before
