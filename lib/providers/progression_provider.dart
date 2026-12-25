@@ -39,7 +39,7 @@ class ProgressionProvider extends ChangeNotifier {
   bool _classChosen = false;
   bool get classChosen => _classChosen;
 
-  static const _recentWinsLimit = 5;
+  static const _recentWinsLimit = 20;
   List<RecentWin> _recentWins = const [];
 
   /// The latest tasks worked on or finished, newest first.

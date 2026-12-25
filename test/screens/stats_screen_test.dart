@@ -117,6 +117,33 @@ void main() {
       expect(find.text('+10 XP'), findsOneWidget);
     });
 
+    testWidgets('scrolls a long list inside its own box', (tester) async {
+      await useTallWindow(tester);
+      await tester.runAsync(() async {
+        for (var i = 1; i <= 12; i++) {
+          final id = await db.insertTask(Task(name: 'Win $i'));
+          await db.insertXpEvent(
+              eventType: XpEventType.workedOn,
+              xpAmount: 10,
+              taskId: id,
+              date: '2026-01-05');
+        }
+      });
+      await pumpStats(tester);
+
+      final box = find.byKey(const ValueKey('recent_wins_list'));
+      expect(tester.getSize(box).height, lessThanOrEqualTo(160));
+      expect(find.text('Win 1').hitTestable(), findsNothing);
+      final titleTop = tester.getTopLeft(find.text('Recent wins')).dy;
+
+      await tester.drag(box, const Offset(0, -1000));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Win 1').hitTestable(), findsOneWidget);
+      // The page itself stays where it was.
+      expect(tester.getTopLeft(find.text('Recent wins')).dy, titleTop);
+    });
+
     testWidgets('is hidden before the first win', (tester) async {
       await useTallWindow(tester);
       await pumpStats(tester);

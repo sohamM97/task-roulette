@@ -4,7 +4,7 @@ Last updated: 2026-12-25 (test counts; line coverage was last measured 2026-10-0
 
 ## Summary
 
-1995 tests (1984 pass, 11 skipped) across 43 test files (`notification_service_test.dart` is block-commented out because the notification service is disabled). Line coverage is **88.9%** (7653/8609). Every file is at 80% or more except `dag_view_screen.dart` (0.3%, not tested), `auth_service.dart` (23%; 47% with the Firebase key, see below), `platform_utils_native.dart` (64%) and `main.dart` (71%).
+1996 tests (1985 pass, 11 skipped) across 43 test files (`notification_service_test.dart` is block-commented out because the notification service is disabled). Line coverage is **88.9%** (7653/8609). Every file is at 80% or more except `dag_view_screen.dart` (0.3%, not tested), `auth_service.dart` (23%; 47% with the Firebase key, see below), `platform_utils_native.dart` (64%) and `main.dart` (71%).
 
 The 11 skipped tests: 7 in `auth_service_test.dart` need `--dart-define=FIREBASE_API_KEY=<any value>`, so plain `flutter test` skips them (CI runs that file a second time with the key; setting the key for the whole suite fails 3 tests that expect sign-in to be unconfigured, plus the 230 px Starred test, whose app bar title row overflows by 23 px once the profile icon shows); 3 in `task_list_screen_test.dart` assert the fix for a known bug (Rename/link dialog disposes its `TextEditingController` while the dialog is still closing); 1 is older.
 

@@ -332,9 +332,26 @@ class _WeeklyActivityCard extends StatelessWidget {
 // --- Recent Wins Card ---
 
 /// Lists the latest tasks worked on or finished, with the XP each earned.
-class _RecentWinsCard extends StatelessWidget {
+/// The list scrolls inside the card, so a long one does not stretch the page.
+class _RecentWinsCard extends StatefulWidget {
   const _RecentWinsCard({required this.wins});
   final List<RecentWin> wins;
+
+  @override
+  State<_RecentWinsCard> createState() => _RecentWinsCardState();
+}
+
+class _RecentWinsCardState extends State<_RecentWinsCard> {
+  /// About three rows; the cut-off row at the bottom hints at more below.
+  static const _maxListHeight = 160.0;
+
+  final _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
 
   /// The day of a win: "Today", "Yesterday", or a date such as "Jan 5".
   String _dayLabel(BuildContext context, String date) {
@@ -349,8 +366,6 @@ class _RecentWinsCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
-    final colorScheme = Theme.of(context).colorScheme;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -359,54 +374,72 @@ class _RecentWinsCard extends StatelessWidget {
           children: [
             Text(
               'Recent wins',
-              style: textTheme.titleMedium?.copyWith(
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
                 fontWeight: FontWeight.bold,
               ),
             ),
-            for (final win in wins)
-              Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: Row(
-                  children: [
-                    Icon(
-                      win.finished ? Icons.check_circle : Icons.today,
-                      size: 20,
-                      color: colorScheme.primary,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            win.taskName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: textTheme.bodyMedium,
-                          ),
-                          Text(
-                            '${win.finished ? 'Finished' : 'Worked on'} · '
-                            '${_dayLabel(context, win.date)}',
-                            style: textTheme.bodySmall?.copyWith(
-                              color: colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Text(
-                      '+${win.xp} XP',
-                      style: textTheme.labelMedium?.copyWith(
-                        color: colorScheme.primary,
-                      ),
-                    ),
-                  ],
+            const SizedBox(height: 12),
+            ConstrainedBox(
+              key: const ValueKey('recent_wins_list'),
+              constraints: const BoxConstraints(maxHeight: _maxListHeight),
+              child: Scrollbar(
+                controller: _scrollController,
+                thumbVisibility: true,
+                child: ListView.separated(
+                  controller: _scrollController,
+                  shrinkWrap: true,
+                  // Keeps the XP amounts clear of the scrollbar.
+                  padding: const EdgeInsets.only(right: 12),
+                  itemCount: widget.wins.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 12),
+                  itemBuilder: (context, i) =>
+                      _buildWinRow(context, widget.wins[i]),
                 ),
               ),
+            ),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildWinRow(BuildContext context, RecentWin win) {
+    final textTheme = Theme.of(context).textTheme;
+    final colorScheme = Theme.of(context).colorScheme;
+    return Row(
+      children: [
+        Icon(
+          win.finished ? Icons.check_circle : Icons.today,
+          size: 20,
+          color: colorScheme.primary,
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                win.taskName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: textTheme.bodyMedium,
+              ),
+              Text(
+                '${win.finished ? 'Finished' : 'Worked on'} · '
+                '${_dayLabel(context, win.date)}',
+                style: textTheme.bodySmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 12),
+        Text(
+          '+${win.xp} XP',
+          style: textTheme.labelMedium?.copyWith(color: colorScheme.primary),
+        ),
+      ],
     );
   }
 }
