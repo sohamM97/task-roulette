@@ -46,7 +46,7 @@ In Windows PowerShell, use `./dev.ps1` for desktop or `./dev.ps1 chrome` for web
 
 ### Prerequisites
 
-1. **Flutter SDK** — Install Flutter for your operating system using the [official installation guide](https://docs.flutter.dev/get-started/install). Put `flutter` and `dart` on `PATH`, then verify with `flutter doctor`.
+1. **Flutter SDK** — Install Flutter 3.47 or later (CI uses the latest stable release) for your operating system using the [official installation guide](https://docs.flutter.dev/get-started/install). Put `flutter` and `dart` on `PATH`, then verify with `flutter doctor`.
 
 2. **Windows desktop** (optional)
    Install Visual Studio 2022 with the **Desktop development with C++** workload, including a Windows SDK and CMake tools. Enable Windows desktop support and generate the runner if it is not already present:
@@ -64,7 +64,7 @@ In Windows PowerShell, use `./dev.ps1` for desktop or `./dev.ps1 chrome` for web
 
 4. **Android build dependencies** (optional, for APK builds)
    ```bash
-   sudo apt install -y openjdk-17-jdk lib32stdc++6 lib32z1
+   sudo apt install -y openjdk-21-jdk lib32stdc++6 lib32z1
    ```
    Then install the Android SDK command-line tools from https://developer.android.com/studio (under "Command line tools only") and set up:
    ```bash
@@ -348,7 +348,7 @@ The steps below were used to get the Windows development environment running: th
 
 ## Flutter and Dart version
 
-The project requires Dart `^3.11.0` (Dart 3.11 or later). If `flutter pub get` reports that Dart 3.0.6 is installed, update the Flutter SDK that provides Dart. In this Windows setup, PowerShell resolved both commands from `E:\flutter\bin`.
+The package versions in `pubspec.lock` need Flutter 3.47 or later, which includes Dart 3.14. `pubspec.yaml` itself accepts Dart 3.11, so an older Flutter does not fail: `flutter pub get` picks older packages and rewrites `pubspec.lock`. If that file changes when you have not upgraded a package, update Flutter. If `flutter pub get` reports that Dart 3.0.6 is installed, update the Flutter SDK that provides Dart. In this Windows setup, PowerShell resolved both commands from `E:\flutter\bin`.
 
 For a Git-based Flutter installation, run:
 
@@ -358,7 +358,7 @@ E:\flutter\bin\flutter.bat upgrade
 E:\flutter\bin\flutter.bat --version
 ```
 
-Confirm the output reports Dart 3.11.0 or later, then run `flutter pub get` from the project directory. If the Flutter upgrade fails because the SDK folder is not a Git checkout, install a newer Flutter SDK and update PATH to point to it.
+Confirm the output reports Flutter 3.47 or later, then run `flutter pub get` from the project directory. If the Flutter upgrade fails because the SDK folder is not a Git checkout, install a newer Flutter SDK and update PATH to point to it.
 
 To check which installations PowerShell finds:
 

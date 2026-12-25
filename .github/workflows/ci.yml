@@ -30,8 +30,12 @@ jobs:
             exit 1
           fi
 
+      # Errors and warnings fail this step; info notices are only printed. Recent
+      # Flutter versions print one for every import of
+      # package:flutter/material.dart.
+      # TODO: drop --no-fatal-infos once the app imports package:material_ui.
       - name: Analyze
-        run: flutter analyze
+        run: flutter analyze --no-fatal-infos
 
       - name: Test
         run: flutter test

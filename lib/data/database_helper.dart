@@ -1,6 +1,12 @@
 import 'dart:math' show sqrt;
 import 'package:flutter/foundation.dart'
-    show kIsWeb, listEquals, setEquals, visibleForTesting;
+    show
+        ValueListenable,
+        ValueNotifier,
+        kIsWeb,
+        listEquals,
+        setEquals,
+        visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
@@ -2788,6 +2794,36 @@ class DatabaseHelper {
 
   // --- Today's 5 state methods ---
 
+  final _todaysFiveRevision = ValueNotifier<int>(0);
+
+  /// Changes after each local write to Today's 5 or its removals. Pinning a
+  /// task from All Tasks writes here without notifying [TaskProvider]
+  /// listeners. Pulling changes from another device can leave this value as it
+  /// is; pulled changes reach the UI through `SyncService.onDataChanged`.
+  ValueListenable<int> get todaysFiveRevision => _todaysFiveRevision;
+
+  /// Counts the tasks in Today's 5 that still have to be done today.
+  ///
+  /// Tasks due today count even before the Today tab has loaded and pinned
+  /// them, unless they were removed for the day. Whether a task is done is read
+  /// from the task itself, because the Today tab saves its own `is_completed`
+  /// flag only after the task has changed.
+  Future<int> getTodaysFivePendingCount() async {
+    final now = DateTime.now();
+    final today = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    final ids = (await getTodaysFiveTaskAndPinIds(today)).taskIds;
+    if (await hasDeadlineDueToday(now: now)) {
+      final dueToday = await getDeadlinePinLeafIds(now: now);
+      final removed = await getDeadlineSuppressedIds(today);
+      ids.addAll(dueToday.difference(removed));
+    }
+    if (ids.isEmpty) return 0;
+    final leaves = await getAllLeafTasks();
+    return leaves
+        .where((task) => ids.contains(task.id) && !task.isWorkedOnToday)
+        .length;
+  }
+
   /// SharedPreferences key holding the epoch-ms of the last LOCAL Today's 5
   /// save. It is the last-writer-wins authority for pin state in
   /// [upsertTodaysFiveFromRemote]. Stamped centrally by [saveTodaysFiveState]
@@ -2830,6 +2866,7 @@ class DatabaseHelper {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(
         prefsKeyTodaysFivePersistedAt, DateTime.now().millisecondsSinceEpoch);
+    _todaysFiveRevision.value++;
   }
 
   /// Deletes Today's 5 state for [date]. Debug/test only — used to simulate
@@ -2838,6 +2875,7 @@ class DatabaseHelper {
   Future<void> deleteTodaysFiveState(String date) async {
     final db = await database;
     await db.delete('todays_five_state', where: 'date = ?', whereArgs: [date]);
+    _todaysFiveRevision.value++;
   }
 
   /// Loads Today's 5 state from the DB for [date]. Returns null if no data.
@@ -2896,6 +2934,7 @@ class DatabaseHelper {
     await db.insert('todays_five_deadline_suppressed',
         {'date': date, 'task_id': taskId},
         conflictAlgorithm: ConflictAlgorithm.ignore);
+    _todaysFiveRevision.value++;
   }
 
   /// Removes a task ID from the deadline-suppressed set for [date].
@@ -2903,6 +2942,7 @@ class DatabaseHelper {
     final db = await database;
     await db.delete('todays_five_deadline_suppressed',
         where: 'date = ? AND task_id = ?', whereArgs: [date, taskId]);
+    _todaysFiveRevision.value++;
   }
 
   /// Returns all suppressed deadline auto-pin task IDs for [date].
