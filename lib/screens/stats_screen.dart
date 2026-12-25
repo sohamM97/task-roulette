@@ -65,15 +65,13 @@ class StatsScreenState extends State<StatsScreen>
           return ListView(
             padding: const EdgeInsets.all(16),
             children: [
-              if (_celebratedTier == provider.tierIndex)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-                  child: Text(
-                    'Congratulations! You reached ${provider.rankTitle}!',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.headlineSmall,
-                  ),
+              if (_celebratedTier == provider.tierIndex) ...[
+                _NewRankCard(
+                  rankTitle: provider.rankTitle,
+                  onClose: () => setState(() => _celebratedTier = null),
                 ),
+                const SizedBox(height: 16),
+              ],
               _RankCard(provider: provider),
               const SizedBox(height: 16),
               _WeeklyActivityCard(provider: provider),
@@ -90,6 +88,45 @@ class StatsScreenState extends State<StatsScreen>
     showModalBottomSheet<void>(
       context: context,
       builder: (context) => const _ClassPickerSheet(),
+    );
+  }
+}
+
+/// Congratulates the user on reaching [rankTitle], with a close button that
+/// calls [onClose].
+class _NewRankCard extends StatelessWidget {
+  const _NewRankCard({required this.rankTitle, required this.onClose});
+  final String rankTitle;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Card(
+      color: colorScheme.primaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 4, 8),
+        child: Row(
+          children: [
+            Icon(Icons.celebration, color: colorScheme.onPrimaryContainer),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                'Congratulations! You reached $rankTitle!',
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                  color: colorScheme.onPrimaryContainer,
+                ),
+              ),
+            ),
+            IconButton(
+              icon: const Icon(Icons.close),
+              color: colorScheme.onPrimaryContainer,
+              tooltip: 'Close',
+              onPressed: onClose,
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -43,6 +43,10 @@ void main() {
   }
 
   group('AppShell bottom nav', () {
+    // Positions of two tabs in the bottom bar.
+    const todayTab = 1;
+    const statsTab = 3;
+
     // Baseline — confirms the app boots and all four tabs are present in
     // the bottom NavigationBar. (Scoped to the NavigationBar because
     // "Starred" also appears as the AppBar title of the StarredScreen.)
@@ -67,13 +71,13 @@ void main() {
     // Regression — the reorder put Starred at index 0; if a future change
     // shuffles the destinations or constants without updating the build()
     // order, this catches it.
-    testWidgets('destinations are in Starred, Stats, All Tasks, Today order',
+    testWidgets('destinations are in Starred, Today, All Tasks, Stats order',
         (tester) async {
       await pumpApp(tester);
 
       expect(
         bottomNavLabels(tester),
-        equals(<String>['Starred', 'Stats', 'All Tasks', 'Today']),
+        equals(<String>['Starred', 'Today', 'All Tasks', 'Stats']),
       );
     });
 
@@ -128,7 +132,7 @@ void main() {
         addTearDown(() => tester.binding.setSurfaceSize(null));
         await pumpApp(tester);
 
-        await selectDestination(tester, 1);
+        await selectDestination(tester, statsTab);
         await tester.pumpAndSettle();
         expect(find.text('Choose Your Path'), findsOneWidget);
         await tester.ensureVisible(find.text('Mage'));
@@ -163,26 +167,51 @@ void main() {
       final banner = find.textContaining('Congratulations! You reached');
       expect(banner, findsNothing);
 
-      await selectDestination(tester, 1);
+      await selectDestination(tester, statsTab);
       expect(banner, findsOneWidget);
 
       await selectDestination(tester, 0);
-      await selectDestination(tester, 1);
+      await selectDestination(tester, statsTab);
       expect(banner, findsNothing);
+    });
+
+    // Bug: the message had no close button and stayed until the user left Stats.
+    testWidgets('the new-rank card on Stats can be closed', (tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      SharedPreferences.setMockInitialValues({'progression_rank_class': 0});
+      await pumpApp(tester);
+      await tester.runAsync(() => DatabaseHelper().insertXpEvent(
+        eventType: 'worked_on',
+        xpAmount: 100,
+        date: '2026-04-01',
+      ));
+      await selectDestination(tester, statsTab);
+      final message = find.textContaining('Congratulations! You reached');
+      final card = find.ancestor(of: message, matching: find.byType(Card));
+      expect(card, findsOneWidget);
+
+      await tester.tap(
+        find.descendant(of: card, matching: find.byTooltip('Close')),
+      );
+      await tester.pump();
+      expect(message, findsNothing);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('selecting Today opens its screen without the Stats picker',
         (tester) async {
       await pumpApp(tester);
 
-      await selectDestination(tester, 3);
+      await selectDestination(tester, todayTab);
       await tester.pumpAndSettle();
 
       final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
-      expect(bar.selectedIndex, 3);
+      expect(bar.selectedIndex, todayTab);
 
       final pageView = tester.widget<PageView>(find.byType(PageView));
-      expect(pageView.controller!.page, closeTo(3.0, 0.01));
+      expect(pageView.controller!.page, closeTo(todayTab, 0.01));
       expect(find.text('Choose Your Path'), findsNothing);
     });
 
@@ -209,10 +238,10 @@ void main() {
       await pumpApp(tester);
 
       // Start on Starred (default), switch to Today.
-      await selectDestination(tester, 3);
+      await selectDestination(tester, todayTab);
       {
         final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
-        expect(bar.selectedIndex, 3);
+        expect(bar.selectedIndex, todayTab);
       }
 
       // Switch back to Starred.
@@ -344,7 +373,7 @@ void main() {
 
         tester
             .widget<NavigationBar>(find.byType(NavigationBar))
-            .onDestinationSelected!(3);
+            .onDestinationSelected!(todayTab);
         for (var i = 0; i < 8; i++) {
           await tester.pump(const Duration(milliseconds: 50));
         }

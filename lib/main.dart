@@ -92,9 +92,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   // Tab indices for the bottom nav / PageView. Update both [_tabIndex] values
   // AND the order of children/destinations in [build] if you reorder tabs.
   static const _tabStarred = 0;
-  static const _tabStats = 1;
+  static const _tabToday = 1;
   static const _tabAllTasks = 2;
-  static const _tabToday = 3;
+  static const _tabStats = 3;
   static const _defaultTab = _tabStarred;
 
   int _currentIndex = _defaultTab;
@@ -278,8 +278,6 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                 );
               },
             ),
-            StatsScreen(key: _statsKey),
-            TaskListScreen(key: _taskListKey),
             TodaysFiveScreen(
               key: _todaysFiveKey,
               onNavigateToTask: (task) async {
@@ -292,6 +290,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                 );
               },
             ),
+            TaskListScreen(key: _taskListKey),
+            StatsScreen(key: _statsKey),
           ],
         ),
       ),
@@ -312,20 +312,20 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             selectedIcon: Icon(Icons.star),
             label: 'Starred',
           ),
-          const NavigationDestination(
-            icon: Icon(Icons.bar_chart_outlined),
-            selectedIcon: Icon(Icons.bar_chart),
-            label: 'Stats',
+          NavigationDestination(
+            icon: _withTodayPendingCount(Icons.today_outlined),
+            selectedIcon: _withTodayPendingCount(Icons.today),
+            label: 'Today',
           ),
           const NavigationDestination(
             icon: Icon(Icons.list_outlined),
             selectedIcon: Icon(Icons.list),
             label: 'All Tasks',
           ),
-          NavigationDestination(
-            icon: _withTodayPendingCount(Icons.today_outlined),
-            selectedIcon: _withTodayPendingCount(Icons.today),
-            label: 'Today',
+          const NavigationDestination(
+            icon: Icon(Icons.bar_chart_outlined),
+            selectedIcon: Icon(Icons.bar_chart),
+            label: 'Stats',
           ),
         ],
       ),

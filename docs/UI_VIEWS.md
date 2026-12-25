@@ -4,7 +4,7 @@ Reference for manual test instructions. Use these names consistently.
 
 ## Navigation
 
-- **Bottom nav bar** — 4 tabs: "Starred", "Stats", "All Tasks", "Today". Swiping also switches tabs. **Starred is the default landing tab** (leftmost).
+- **Bottom nav bar** — 4 tabs: "Starred", "Today", "All Tasks", "Stats". Swiping also switches tabs. **Starred is the default landing tab** (leftmost).
 - **Pending count on the Today tab** — a small circle in the theme's error colour (dark red in the light theme, pale pink in the dark theme) on the "Today" icon shows how many Today's 5 tasks are not done yet, e.g. "3". It is visible from every tab and right from launch, and disappears at zero. "Done today" and "Done for good!" both lower it; undoing either raises it. Tasks due today count even before the Today tab is opened.
 
 ## Tabs
@@ -66,10 +66,10 @@ Reference for manual test instructions. Use these names consistently.
 ### Stats tab
 - **App bar** — single-line title "Stats", then two icons: **Change class** (`swap_horiz`, opens the class picker) and the theme toggle. No search, archive or profile icon.
 - **Class picker** ("Choose Your Path" bottom sheet) — opens by itself on the first visit to the tab, and from the Change class icon afterwards. Three options: **Warrior**, **Adventurer**, **Mage**, each listing its rank titles; the current one is highlighted with a check. Tapping one closes the sheet. The class only changes the rank **titles** — every class has the same XP thresholds, so switching never changes the rank number or XP.
-- A visit after reaching a higher rank shows a congratulations message above the rank card. Each rank is celebrated once per device.
+- **New-rank card** — the first visit after reaching a higher rank shows "Congratulations! You reached <rank>!" above the rank card, with a party-popper icon and an **X** (tooltip "Close"). The card disappears on X, or after leaving the tab and coming back. Each rank is celebrated once per device.
 - **Rank card** — rank icon (changes per tier), rank title (e.g. "Pathfinder" for an Adventurer at 300 XP), total XP, and a progress bar to the next rank with "N / M XP to next rank". At the top rank (Mythic, 12000 XP) the bar is replaced by "Max rank reached!".
 - **This Week card** — Today’s completion count, "Active N of 7 days" and a Mon–Sun bar chart of **XP earned per day**, read from the XP history. The number above a bar is that day's XP; today's bar and label are in the primary colour. Days before the feature's first launch show no bar, since XP counts from then.
-- **Streak cards** — **Current Streak** (orange flame) and **Best Streak** (amber trophy), in days. A day counts when any XP was earned. The current streak survives one day with no XP: it counts back from today, or from yesterday if nothing has been earned yet today.
+- **Streak cards** — **Current Streak** (orange flame) and **Best Streak** (amber trophy), in days. A day counts when any XP was earned. The current streak counts back from today, or from yesterday if nothing has been earned yet today, so it does not drop to 0 in the morning. A whole day with no XP ends the streak.
 - **How XP is earned** — XP comes from task actions on any tab (Starred, Today's 5, All Tasks): starting a task, "Done today", "Done for good!", with a bonus when the task is in today's Today's 5 or is high priority, plus a bonus for finishing a full Today's 5, and a **streak bonus** on each day's first XP: 1 XP per day of the current streak, from day 2, up to 30. The automatic start from “Done today” grants no separate start XP. “Stop working” removes start XP from the original start date. Undoing an action takes its XP back, and undoing a day's only action takes that day's streak bonus too. XP counts from the first launch with this feature; earlier task history earns nothing. The amounts live in `XpAmounts` (`lib/data/xp_config.dart`). Ranks never go down except when XP is taken back by an undo.
 
 ## Dialogs
