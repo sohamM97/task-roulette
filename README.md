@@ -64,7 +64,7 @@ In Windows PowerShell, use `./dev.ps1` for desktop or `./dev.ps1 chrome` for web
 
 4. **Android build dependencies** (optional, for APK builds)
    ```bash
-   sudo apt install -y openjdk-17-jdk lib32stdc++6 lib32z1
+   sudo apt install -y openjdk-21-jdk lib32stdc++6 lib32z1
    ```
    Then install the Android SDK command-line tools from https://developer.android.com/studio (under "Command line tools only") and set up:
    ```bash
