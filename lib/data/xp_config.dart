@@ -54,6 +54,9 @@ enum RankClass {
   mage,
 }
 
+/// The gender of the character drawn for each rank.
+enum RankGender { male, female }
+
 /// A single rank tier with per-class titles.
 class RankTier {
   const RankTier({
@@ -122,6 +125,15 @@ class RankConfig {
       nextMin: nextMin,
     );
   }
+
+  /// Asset path of the character drawn for the rank at [tierIndex], for
+  /// example "assets/rank_characters/mage_female_0.webp".
+  static String characterAsset(
+    RankClass rankClass,
+    RankGender gender,
+    int tierIndex,
+  ) =>
+      'assets/rank_characters/${rankClass.name}_${gender.name}_$tierIndex.webp';
 
   /// Progress fraction (0.0–1.0) within the current rank tier.
   /// Returns 1.0 if at max rank.

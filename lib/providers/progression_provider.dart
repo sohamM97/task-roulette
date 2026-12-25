@@ -32,7 +32,11 @@ class ProgressionProvider extends ChangeNotifier {
   RankClass _rankClass = RankClass.adventurer;
   RankClass get rankClass => _rankClass;
 
+  RankGender _rankGender = RankGender.male;
+  RankGender get rankGender => _rankGender;
+
   static const _rankClassKey = 'progression_rank_class';
+  static const _rankGenderKey = 'progression_rank_gender';
   static const _celebratedTierKey = 'progression_celebrated_tier';
 
   /// Whether the user has chosen a class yet (false = show class picker).
@@ -68,6 +72,8 @@ class ProgressionProvider extends ChangeNotifier {
       _rankClass = RankClass.values[classIndex];
       _classChosen = true;
     }
+    _rankGender = RankGender.values.asNameMap()[prefs.getString(_rankGenderKey)]
+        ?? RankGender.male;
 
     await refresh();
   }
@@ -108,6 +114,15 @@ class ProgressionProvider extends ChangeNotifier {
     await prefs.setInt(_rankClassKey, rankClass.index);
 
     notifyListeners();
+  }
+
+  /// Sets the gender of the user's character and persists it.
+  Future<void> setRankGender(RankGender gender) async {
+    _rankGender = gender;
+    notifyListeners();
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_rankGenderKey, gender.name);
   }
 
   /// Awards XP for an action. Call this after task mutations.

@@ -134,12 +134,14 @@ void main() {
 
         await selectDestination(tester, statsTab);
         await tester.pumpAndSettle();
-        expect(find.text('Choose Your Path'), findsOneWidget);
+        expect(find.text('Choose Your Character'), findsOneWidget);
         await tester.ensureVisible(find.text('Mage'));
         await tester.tap(find.text('Mage'));
         await tester.pumpAndSettle();
+        await tester.tap(find.text('Save'));
+        await tester.pumpAndSettle();
 
-        expect(find.byTooltip('Change class'), findsOneWidget);
+        expect(find.byTooltip('Change character'), findsOneWidget);
         expect(find.text('0 completed today'), findsOneWidget);
         final chart = find.ancestor(
           of: find.text('This Week'),
@@ -149,7 +151,7 @@ void main() {
           find.descendant(of: chart, matching: find.text('Today')),
           findsOneWidget,
         );
-        expect(find.text('Choose Your Path'), findsNothing);
+        expect(find.text('Choose Your Character'), findsNothing);
         expect(tester.takeException(), isNull);
       });
     }
@@ -212,7 +214,7 @@ void main() {
 
       final pageView = tester.widget<PageView>(find.byType(PageView));
       expect(pageView.controller!.page, closeTo(todayTab, 0.01));
-      expect(find.text('Choose Your Path'), findsNothing);
+      expect(find.text('Choose Your Character'), findsNothing);
     });
 
     // Mechanism — selecting All Tasks (index 2) animates to the third

@@ -90,6 +90,7 @@ flutter:
 
   assets:
     - assets/icon/app_icon.png
+    - assets/rank_characters/
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

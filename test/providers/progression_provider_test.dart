@@ -125,6 +125,17 @@ void main() {
     });
   });
 
+  test('the character starts male, and a change survives a restart', () async {
+    expect(provider.rankGender, RankGender.male);
+
+    await provider.setRankGender(RankGender.female);
+    expect(provider.rankGender, RankGender.female);
+
+    final restarted = ProgressionProvider();
+    await restarted.init();
+    expect(restarted.rankGender, RankGender.female);
+  });
+
   group('rank celebration', () {
     test('leaving Stats before it loads keeps the new rank eligible', () async {
       await provider.awardXp(XpEventType.todaysFiveComplete, 100);

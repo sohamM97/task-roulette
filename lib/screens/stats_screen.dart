@@ -47,7 +47,7 @@ class StatsScreenState extends State<StatsScreen>
         actions: [
           IconButton(
             icon: const Icon(Icons.swap_horiz),
-            tooltip: 'Change class',
+            tooltip: 'Change character',
             onPressed: _showClassPicker,
           ),
           Consumer<ThemeProvider>(
@@ -68,7 +68,7 @@ class StatsScreenState extends State<StatsScreen>
             children: [
               if (_celebratedTier == provider.tierIndex) ...[
                 _NewRankCard(
-                  rankTitle: provider.rankTitle,
+                  provider: provider,
                   onClose: () => setState(() => _celebratedTier = null),
                 ),
                 const SizedBox(height: 16),
@@ -90,16 +90,19 @@ class StatsScreenState extends State<StatsScreen>
   void _showClassPicker() {
     showModalBottomSheet<void>(
       context: context,
+      // Lets the sheet grow past 9/16 of the window, so all classes fit.
+      isScrollControlled: true,
+      useSafeArea: true,
       builder: (context) => const _ClassPickerSheet(),
     );
   }
 }
 
-/// Congratulates the user on reaching [rankTitle], with a close button that
-/// calls [onClose].
+/// Congratulates the user on reaching their current rank, with a close button
+/// that calls [onClose].
 class _NewRankCard extends StatelessWidget {
-  const _NewRankCard({required this.rankTitle, required this.onClose});
-  final String rankTitle;
+  const _NewRankCard({required this.provider, required this.onClose});
+  final ProgressionProvider provider;
   final VoidCallback onClose;
 
   @override
@@ -111,11 +114,16 @@ class _NewRankCard extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(16, 8, 4, 8),
         child: Row(
           children: [
-            Icon(Icons.celebration, color: colorScheme.onPrimaryContainer),
+            _RankCharacter(
+              rankClass: provider.rankClass,
+              gender: provider.rankGender,
+              tierIndex: provider.tierIndex,
+              height: 56,
+            ),
             const SizedBox(width: 12),
             Expanded(
               child: Text(
-                'Congratulations! You reached $rankTitle!',
+                'Congratulations! You reached ${provider.rankTitle}!',
                 style: Theme.of(context).textTheme.titleMedium?.copyWith(
                   color: colorScheme.onPrimaryContainer,
                 ),
@@ -152,11 +160,11 @@ class _RankCard extends StatelessWidget {
         padding: const EdgeInsets.all(20),
         child: Column(
           children: [
-            // Rank icon based on tier
-            Icon(
-              _rankIcon(provider.tierIndex),
-              size: 48,
-              color: colorScheme.onPrimaryContainer,
+            _RankCharacter(
+              rankClass: provider.rankClass,
+              gender: provider.rankGender,
+              tierIndex: provider.tierIndex,
+              height: 120,
             ),
             const SizedBox(height: 8),
             Text(
@@ -207,19 +215,35 @@ class _RankCard extends StatelessWidget {
       ),
     );
   }
+}
 
-  IconData _rankIcon(int tierIndex) {
-    const icons = [
-      Icons.brightness_low,       // 0: Apprentice/Novice/Initiate
-      Icons.shield_outlined,      // 1: Squire/Adventurer/Acolyte
-      Icons.shield,               // 2: Knight/Pathfinder/Scribe
-      Icons.flash_on,             // 3: Vanguard/Sentinel/Enchanter
-      Icons.military_tech,        // 4: Champion/Champion/Sorcerer
-      Icons.whatshot,             // 5: Warlord/Vanquisher/Archmage
-      Icons.diamond_outlined,     // 6: Conqueror/Paragon/Sage
-      Icons.auto_awesome,         // 7: Mythic
-    ];
-    return icons[tierIndex.clamp(0, icons.length - 1)];
+/// The character drawn for one rank of a class. Hidden from screen readers,
+/// since the rank or class title is always shown beside it.
+class _RankCharacter extends StatelessWidget {
+  const _RankCharacter({
+    required this.rankClass,
+    required this.gender,
+    required this.tierIndex,
+    required this.height,
+  });
+
+  final RankClass rankClass;
+  final RankGender gender;
+  final int tierIndex;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    return Image.asset(
+      RankConfig.characterAsset(rankClass, gender, tierIndex),
+      height: height,
+      // The images are 432x460. A fixed width keeps the layout still while
+      // one loads.
+      width: height * 432 / 460,
+      filterQuality: FilterQuality.medium,
+      gaplessPlayback: true,
+      excludeFromSemantics: true,
+    );
   }
 }
 
@@ -446,54 +470,116 @@ class _RecentWinsCardState extends State<_RecentWinsCard> {
 
 // --- Class Picker Bottom Sheet ---
 
-class _ClassPickerSheet extends StatelessWidget {
+/// Lets the user pick a class and gender. Taps only change the selection
+/// shown in the sheet; Save applies it. Closing the sheet discards it.
+class _ClassPickerSheet extends StatefulWidget {
   const _ClassPickerSheet();
+
+  @override
+  State<_ClassPickerSheet> createState() => _ClassPickerSheetState();
+}
+
+class _ClassPickerSheetState extends State<_ClassPickerSheet> {
+  static const _classes = [
+    (
+      rankClass: RankClass.warrior,
+      title: 'Warrior',
+      description: 'Charges at the hardest task first and never backs down.',
+    ),
+    (
+      rankClass: RankClass.adventurer,
+      title: 'Adventurer',
+      description: 'Follows curiosity down every trail and always finds a way.',
+    ),
+    (
+      rankClass: RankClass.mage,
+      title: 'Mage',
+      description: 'Studies every puzzle, then makes the hard parts look like magic.',
+    ),
+  ];
+
+  late RankClass _selectedClass;
+  late RankGender _selectedGender;
+
+  @override
+  void initState() {
+    super.initState();
+    final provider = context.read<ProgressionProvider>();
+    _selectedClass = provider.rankClass;
+    _selectedGender = provider.rankGender;
+  }
+
+  void _save() {
+    final provider = context.read<ProgressionProvider>();
+    provider.setRankGender(_selectedGender);
+    provider.setRankClass(_selectedClass);
+    Navigator.of(context).pop();
+  }
 
   @override
   Widget build(BuildContext context) {
     return SafeArea(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              'Choose Your Path',
-              style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.bold,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(24, 24, 24, 0),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Choose Your Character',
+                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Your character gains gear and powers as you earn XP. You can change it anytime.',
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 16),
+                  SegmentedButton<RankGender>(
+                    segments: const [
+                      ButtonSegment(value: RankGender.male, label: Text('Male')),
+                      ButtonSegment(value: RankGender.female, label: Text('Female')),
+                    ],
+                    selected: {_selectedGender},
+                    onSelectionChanged: (selected) =>
+                        setState(() => _selectedGender = selected.first),
+                  ),
+                  for (final option in _classes) ...[
+                    const SizedBox(height: 12),
+                    _ClassOption(
+                      rankClass: option.rankClass,
+                      gender: _selectedGender,
+                      title: option.title,
+                      description: option.description,
+                      isSelected: option.rankClass == _selectedClass,
+                      onTap: () =>
+                          setState(() => _selectedClass = option.rankClass),
+                    ),
+                  ],
+                ],
               ),
             ),
-            const SizedBox(height: 8),
-            Text(
-              'This determines your rank titles as you earn XP. You can change it anytime.',
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+          // Outside the scroll view, so Save is visible in a short window.
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+            child: SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: _save,
+                child: const Text('Save'),
               ),
-              textAlign: TextAlign.center,
             ),
-            const SizedBox(height: 24),
-            _ClassOption(
-              rankClass: RankClass.warrior,
-              icon: Icons.shield,
-              title: 'Warrior',
-              description: 'Apprentice, Squire, Knight, Vanguard, Champion, Warlord, Conqueror',
-            ),
-            const SizedBox(height: 12),
-            _ClassOption(
-              rankClass: RankClass.adventurer,
-              icon: Icons.explore,
-              title: 'Adventurer',
-              description: 'Novice, Adventurer, Pathfinder, Sentinel, Champion, Vanquisher, Paragon',
-            ),
-            const SizedBox(height: 12),
-            _ClassOption(
-              rankClass: RankClass.mage,
-              icon: Icons.auto_awesome,
-              title: 'Mage',
-              description: 'Initiate, Acolyte, Scribe, Enchanter, Sorcerer, Archmage, Sage',
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -502,40 +588,41 @@ class _ClassPickerSheet extends StatelessWidget {
 class _ClassOption extends StatelessWidget {
   const _ClassOption({
     required this.rankClass,
-    required this.icon,
+    required this.gender,
     required this.title,
     required this.description,
+    required this.isSelected,
+    required this.onTap,
   });
 
+  /// The first rank whose character shows the class's full outfit.
+  static const _previewTier = 3;
+
   final RankClass rankClass;
-  final IconData icon;
+  final RankGender gender;
   final String title;
   final String description;
+  final bool isSelected;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final provider = context.watch<ProgressionProvider>();
-    final isSelected = provider.rankClass == rankClass;
     final colorScheme = Theme.of(context).colorScheme;
 
     return Card(
       color: isSelected ? colorScheme.primaryContainer : null,
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
-        onTap: () {
-          provider.setRankClass(rankClass);
-          Navigator.of(context).pop();
-        },
+        onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Row(
             children: [
-              Icon(
-                icon,
-                size: 32,
-                color: isSelected
-                    ? colorScheme.onPrimaryContainer
-                    : colorScheme.onSurfaceVariant,
+              _RankCharacter(
+                rankClass: rankClass,
+                gender: gender,
+                tierIndex: _previewTier,
+                height: 72,
               ),
               const SizedBox(width: 16),
               Expanded(

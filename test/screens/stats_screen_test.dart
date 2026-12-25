@@ -87,6 +87,61 @@ void main() {
     expect(find.textContaining('of 7 days'), findsNothing);
   });
 
+  group('character picker', () {
+    Finder character(String name) => find.byWidgetPredicate((w) =>
+        w is Image &&
+        w.image is AssetImage &&
+        (w.image as AssetImage).assetName ==
+            'assets/rank_characters/$name.webp');
+
+    /// Opens the picker, then selects Female and Mage without saving.
+    Future<void> selectFemaleMage(WidgetTester tester) async {
+      await useTallWindow(tester);
+      await pumpStats(tester);
+      await tester.tap(find.byTooltip('Change character'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Female'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Mage'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('applies the selection only on Save', (tester) async {
+      await selectFemaleMage(tester);
+
+      // The picker shows the selection; the rank card shows the saved one.
+      expect(find.text('Choose Your Character'), findsOneWidget);
+      expect(character('mage_female_3'), findsOneWidget);
+      expect(character('adventurer_male_0'), findsOneWidget);
+
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Choose Your Character'), findsNothing);
+      expect(character('mage_female_0'), findsOneWidget);
+    });
+
+    testWidgets('closing it without Save keeps the character', (tester) async {
+      await selectFemaleMage(tester);
+
+      // A tap above the sheet closes it.
+      await tester.tapAt(const Offset(200, 20));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Choose Your Character'), findsNothing);
+      expect(character('adventurer_male_0'), findsOneWidget);
+    });
+
+    testWidgets('does not give away the later ranks', (tester) async {
+      await selectFemaleMage(tester);
+
+      expect(find.text('Choose Your Character'), findsOneWidget);
+      expect(find.textContaining('Archmage'), findsNothing);
+      expect(find.textContaining('Warlord'), findsNothing);
+      expect(find.textContaining('Paragon'), findsNothing);
+    });
+  });
+
   group('Recent wins', () {
     testWidgets('lists each task with what was done, when, and its XP',
         (tester) async {

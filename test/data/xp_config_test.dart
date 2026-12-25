@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:task_roulette/data/xp_config.dart';
 
@@ -127,6 +129,17 @@ void main() {
       expect(XpAmounts.taskComplete, greaterThan(XpAmounts.workedOn));
       expect(XpAmounts.workedOn, greaterThan(XpAmounts.taskStarted));
     });
+  });
+
+  test('every class, gender and rank has a character image', () {
+    for (final rankClass in RankClass.values) {
+      for (final gender in RankGender.values) {
+        for (var tier = 0; tier < RankConfig.tiers.length; tier++) {
+          final path = RankConfig.characterAsset(rankClass, gender, tier);
+          expect(File(path).existsSync(), isTrue, reason: path);
+        }
+      }
+    }
   });
 
   group('XpAmounts.forTaskAction', () {
