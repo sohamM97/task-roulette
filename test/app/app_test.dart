@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:task_roulette/data/database_helper.dart';
 import 'package:task_roulette/main.dart';
+import 'package:task_roulette/models/task.dart';
+import 'package:task_roulette/providers/task_provider.dart';
+import 'package:task_roulette/utils/display_utils.dart' show todayDateKey;
 
 import '../helpers/async_pump.dart';
 
@@ -190,6 +194,170 @@ void main() {
       // both appear (would imply wrong tab is selected).
       expect(find.byIcon(Icons.star_outline), findsNothing);
       expect(find.byIcon(Icons.today), findsNothing);
+    });
+
+    group('Today pending count', () {
+      Future<void> pin(List<int> ids) => DatabaseHelper().saveTodaysFiveState(
+            date: todayDateKey(),
+            taskIds: ids,
+            completedIds: {},
+            workedOnIds: {},
+            pinnedIds: ids.toSet(),
+          );
+
+      Finder badgeText(String text) => find.descendant(
+            of: find.descendant(
+              of: find.byType(NavigationBar),
+              matching: find.byType(Badge),
+            ),
+            matching: find.text(text),
+          );
+
+      testWidgets('is hidden when nothing is pending', (tester) async {
+        await pumpApp(tester);
+
+        expect(
+          find.descendant(
+              of: find.byType(Badge), matching: find.byType(Text)),
+          findsNothing,
+        );
+      });
+
+      testWidgets('shows on launch, before the Today tab is opened',
+          (tester) async {
+        await tester.runAsync(() async {
+          final db = DatabaseHelper();
+          await pin([
+            await db.insertTask(Task(name: 'A')),
+            await db.insertTask(Task(name: 'B')),
+          ]);
+        });
+        await pumpApp(tester);
+
+        expect(badgeText('2'), findsOneWidget);
+      });
+
+      testWidgets('follows pins, "Done today" and its undo', (tester) async {
+        await pumpApp(tester);
+        late int a;
+        await tester.runAsync(() async {
+          final db = DatabaseHelper();
+          a = await db.insertTask(Task(name: 'A'));
+          await pin([a, await db.insertTask(Task(name: 'B'))]);
+        });
+        await pumpAsync(tester);
+        expect(badgeText('2'), findsOneWidget);
+
+        final provider =
+            tester.element(find.byType(AppShell)).read<TaskProvider>();
+        await tester.runAsync(() => provider.markWorkedOn(a));
+        await pumpAsync(tester);
+        expect(badgeText('1'), findsOneWidget);
+
+        await tester.runAsync(() => provider.unmarkWorkedOn(a));
+        await pumpAsync(tester);
+        expect(badgeText('2'), findsOneWidget);
+      });
+
+      /// Saves one task and pins it, before the app is pumped.
+      Future<int> seedPinnedTask(WidgetTester tester) async {
+        late int id;
+        await tester.runAsync(() async {
+          id = await DatabaseHelper().insertTask(Task(name: 'A'));
+          await pin([id]);
+        });
+        return id;
+      }
+
+      testWidgets('hides after the last task is "Done for good!", until undone',
+          (tester) async {
+        final id = await seedPinnedTask(tester);
+        await pumpApp(tester);
+        expect(badgeText('1'), findsOneWidget);
+
+        final provider =
+            tester.element(find.byType(AppShell)).read<TaskProvider>();
+        await tester.runAsync(() => provider.completeTask(id));
+        await pumpAsync(tester);
+        expect(
+          find.descendant(
+              of: find.byType(Badge), matching: find.byType(Text)),
+          findsNothing,
+        );
+
+        await tester.runAsync(() => provider.uncompleteTask(id));
+        await pumpAsync(tester);
+        expect(badgeText('1'), findsOneWidget);
+      });
+
+      testWidgets('stays on the icon while the Today tab is selected',
+          (tester) async {
+        await seedPinnedTask(tester);
+        await pumpApp(tester);
+
+        tester
+            .widget<NavigationBar>(find.byType(NavigationBar))
+            .onDestinationSelected!(1);
+        for (var i = 0; i < 8; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        await pumpAsync(tester);
+
+        expect(find.byIcon(Icons.today), findsOneWidget);
+        expect(badgeText('1'), findsOneWidget);
+      });
+
+      testWidgets('is recounted when the app is resumed', (tester) async {
+        final id = await seedPinnedTask(tester);
+        await pumpApp(tester);
+
+        // A direct database write tells no listener about the change.
+        await tester.runAsync(() => DatabaseHelper().markWorkedOn(id));
+        await pumpAsync(tester);
+        expect(badgeText('1'), findsOneWidget);
+
+        tester.binding
+            .handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        tester.binding
+            .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await pumpAsync(tester);
+        expect(badgeText('1'), findsNothing);
+      });
+
+      testWidgets('shows tasks pulled from another device once the view '
+          'refreshes', (tester) async {
+        await pumpApp(tester);
+        await tester.runAsync(() async {
+          final db = DatabaseHelper();
+          final id = await db.insertTask(Task(name: 'Remote'));
+          final syncId = (await db.getTaskById(id))!.syncId!;
+          // Older than the local save time, so the pull writes Today's 5
+          // without changing `todaysFiveRevision`.
+          await db.upsertTodaysFiveFromRemote(
+            todayDateKey(),
+            [
+              {
+                'task_sync_id': syncId,
+                'is_completed': false,
+                'is_worked_on': false,
+                'is_pinned': true,
+                'sort_order': 0,
+              }
+            ],
+            remoteUpdatedAt: 0,
+            localPersistedAt: 1,
+          );
+        });
+        await pumpAsync(tester);
+        expect(badgeText('1'), findsNothing);
+
+        // AppShell's `SyncService.onDataChanged` callback makes this call.
+        final provider =
+            tester.element(find.byType(AppShell)).read<TaskProvider>();
+        await tester.runAsync(() => provider.refreshCurrentView());
+        await pumpAsync(tester);
+        expect(badgeText('1'), findsOneWidget);
+      });
     });
   });
 }

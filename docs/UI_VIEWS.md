@@ -5,6 +5,7 @@ Reference for manual test instructions. Use these names consistently.
 ## Navigation
 
 - **Bottom nav bar** — 3 tabs: "Starred", "Today", "All Tasks". Swiping also switches tabs. **Starred is the default landing tab** (leftmost).
+- **Pending count on the Today tab** — a small circle in the theme's error colour (dark red in the light theme, pale pink in the dark theme) on the "Today" icon shows how many Today's 5 tasks are not done yet, e.g. "3". It is visible from every tab and right from launch, and disappears at zero. "Done today" and "Done for good!" both lower it; undoing either raises it. Tasks due today count even before the Today tab is opened.
 
 ## Tabs
 
