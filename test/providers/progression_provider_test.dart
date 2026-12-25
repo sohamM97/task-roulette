@@ -106,37 +106,6 @@ void main() {
     });
   });
 
-  group('revokeXpForToday', () {
-    // Mechanism: takes back today's all-complete bonus
-    test('revokes today\'s task-less event', () async {
-      await provider.awardXp(
-          XpEventType.todaysFiveComplete, XpAmounts.allTodaysFiveComplete);
-      await provider.revokeXpForToday(XpEventType.todaysFiveComplete);
-      expect(provider.totalXp, 0);
-    });
-
-    // Edge case: revoking when no events exist does nothing
-    test('does nothing when no matching events', () async {
-      await provider.revokeXpForToday(XpEventType.todaysFiveComplete);
-      expect(provider.totalXp, 0);
-    });
-
-    // Mechanism: an earlier day's bonus and task XP are untouched
-    test('keeps other days and task events', () async {
-      final taskId = await createTask();
-      await db.insertXpEvent(
-        eventType: XpEventType.todaysFiveComplete,
-        xpAmount: 30,
-        date: '2025-01-01',
-      );
-      await provider.awardXp(XpEventType.workedOn, 10, taskId: taskId);
-      await provider.awardXp(XpEventType.todaysFiveComplete, 30);
-
-      await provider.revokeXpForToday(XpEventType.todaysFiveComplete);
-      expect(provider.totalXp, 40);
-    });
-  });
-
   group('setRankClass', () {
     // Baseline: changes class and updates rank title
     test('changes class and persists', () async {

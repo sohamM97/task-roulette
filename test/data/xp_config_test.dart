@@ -116,6 +116,13 @@ void main() {
       expect(XpAmounts.streakBonusPerDay, greaterThan(0));
     });
 
+    // Baseline: the amounts the user chose for each action
+    test('starting earns 5, "Done today" 10 and "Done for good" 15', () {
+      expect(XpAmounts.taskStarted, 5);
+      expect(XpAmounts.workedOn, 10);
+      expect(XpAmounts.taskComplete, 15);
+    });
+
     // Mechanism: task_complete > worked_on > task_started (reward hierarchy)
     test('XP values follow expected hierarchy', () {
       expect(XpAmounts.taskComplete, greaterThan(XpAmounts.workedOn));

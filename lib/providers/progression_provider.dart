@@ -129,14 +129,6 @@ class ProgressionProvider extends ChangeNotifier {
     await refresh();
   }
 
-  /// Revokes today's task-less [eventType] event, such as the "all Today's 5
-  /// complete" bonus when a task is marked not done again. Task XP is awarded
-  /// and revoked by TaskProvider.
-  Future<void> revokeXpForToday(String eventType) async {
-    await _db.deleteXpEventForDay(eventType, _todayDateKey());
-    await refresh();
-  }
-
   void _updateRank() {
     final rank = RankConfig.rankFor(_totalXp, _rankClass);
     _rankTitle = rank.title;

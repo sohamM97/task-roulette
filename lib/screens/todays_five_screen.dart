@@ -5,10 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../data/database_helper.dart';
 import '../data/todays_five_pin_helper.dart';
-import '../data/xp_config.dart';
 import '../models/task.dart';
 import '../providers/auth_provider.dart';
-import '../providers/progression_provider.dart';
 import '../providers/task_provider.dart';
 import '../providers/theme_provider.dart';
 import '../services/sync_service.dart';
@@ -820,19 +818,16 @@ class TodaysFiveScreenState extends State<TodaysFiveScreen>
 
   /// Runs the shared "Done today" / "Done for good!" action for [task] and
   /// keeps its [DoneOutcome], so tapping the done card later can reverse it.
-  /// TaskProvider awards the task's XP; this adds the "all Today's 5
-  /// complete" bonus when the last one is done, and takes it back on undo.
+  /// TaskProvider awards and revokes the XP, including the "all Today's 5
+  /// complete" bonus.
   Future<void> _markTaskDone(Task task, DoneChoice choice) async {
     final id = task.id!;
     final workedOn = choice == DoneChoice.today;
-    final progression = context.read<ProgressionProvider>();
     Future<void> onChanged(bool isDone) async {
       if (!mounted) return;
       if (isDone) {
         await _markDone(id, workedOn: workedOn);
-        _maybeAwardAllComplete(progression);
       } else {
-        await progression.revokeXpForToday(XpEventType.todaysFiveComplete);
         await _unmarkDone(id, workedOn: workedOn);
       }
     }
@@ -841,20 +836,6 @@ class TodaysFiveScreenState extends State<TodaysFiveScreen>
     final outcome = await action(context, task, onChanged: onChanged);
     if (outcome != null && _completedIds.contains(id)) {
       _doneOutcomes[id] = outcome;
-    }
-  }
-
-  /// Awards the "all Today's 5 complete" bonus if every task in the selection
-  /// is now done (completed or worked-on).
-  void _maybeAwardAllComplete(ProgressionProvider progression) {
-    final allDone = _todaysTasks.isNotEmpty &&
-        _todaysTasks.every((t) =>
-            _completedIds.contains(t.id) || _workedOnIds.contains(t.id));
-    if (allDone && _todaysTasks.length >= 5) {
-      progression.awardXp(
-        XpEventType.todaysFiveComplete,
-        XpAmounts.allTodaysFiveComplete,
-      );
     }
   }
 
@@ -928,10 +909,6 @@ class TodaysFiveScreenState extends State<TodaysFiveScreen>
       }
     }
 
-    if (!mounted) return;
-    await context
-        .read<ProgressionProvider>()
-        .revokeXpForToday(XpEventType.todaysFiveComplete);
     if (!mounted) return;
     await _unmarkDone(task.id!, workedOn: wasWorkedOn);
     if (!mounted) return;

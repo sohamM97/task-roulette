@@ -184,6 +184,87 @@ void main() {
     });
   });
 
+  // Bug: only the Today tab awarded and revoked this bonus, so finishing the
+  // fifth task from All Tasks earned nothing, and undoing a task there kept
+  // the 30 XP.
+  group('all Today\'s 5 complete bonus', () {
+    /// Creates [count] tasks and puts them in today's Today's 5.
+    Future<List<int>> fillTodaysFive({int count = 5}) async {
+      final ids = [for (var i = 0; i < count; i++) await leaf()];
+      await db.saveTodaysFiveState(
+        date: todayDateKey(),
+        taskIds: ids,
+        completedIds: const {},
+        workedOnIds: const {},
+        pinnedIds: ids.toSet(),
+      );
+      return ids;
+    }
+
+    Future<int> bonusXp() async {
+      final rows = await (await db.database).query('xp_events',
+          where: 'event_type = ?',
+          whereArgs: [XpEventType.todaysFiveComplete]);
+      return rows.fold<int>(0, (sum, row) => sum + (row['xp_amount'] as int));
+    }
+
+    test('finishing the fifth task awards it once', () async {
+      final ids = await fillTodaysFive();
+      for (final id in ids.take(4)) {
+        await provider.markWorkedOn(id);
+      }
+      expect(await bonusXp(), 0);
+      await provider.completeTask(ids.last);
+      expect(await bonusXp(), XpAmounts.allTodaysFiveComplete);
+      // A second action on a finished task adds no second bonus.
+      await provider.completeTaskOnly(ids.first);
+      expect(await bonusXp(), XpAmounts.allTodaysFiveComplete);
+    });
+
+    test('"Done today" that navigates back awards it too', () async {
+      final ids = await fillTodaysFive();
+      for (final id in ids) {
+        await provider.markWorkedOnAndNavigateBack(id, alsoStart: true);
+      }
+      expect(await bonusXp(), XpAmounts.allTodaysFiveComplete);
+    });
+
+    test('undoing a task takes it back, and redoing the task restores it',
+        () async {
+      final ids = await fillTodaysFive();
+      for (final id in ids) {
+        await provider.completeTaskOnly(id);
+      }
+      await provider.uncompleteTask(ids.last);
+      expect(await bonusXp(), 0);
+      await provider.completeTaskOnly(ids.last);
+      expect(await bonusXp(), XpAmounts.allTodaysFiveComplete);
+      await provider.uncompleteTask(ids.last);
+      await provider.markWorkedOn(ids.last);
+      await provider.unmarkWorkedOn(ids.last);
+      expect(await bonusXp(), 0);
+    });
+
+    test('undoing a task outside Today\'s 5 keeps it', () async {
+      final ids = await fillTodaysFive();
+      final other = await leaf();
+      await provider.completeTaskOnly(other);
+      for (final id in ids) {
+        await provider.completeTaskOnly(id);
+      }
+      await provider.uncompleteTask(other);
+      expect(await bonusXp(), XpAmounts.allTodaysFiveComplete);
+    });
+
+    test('finishing fewer than five tasks earns nothing', () async {
+      final ids = await fillTodaysFive(count: 4);
+      for (final id in ids) {
+        await provider.completeTaskOnly(id);
+      }
+      expect(await bonusXp(), 0);
+    });
+  });
+
   // Bug: XpAmounts held a streak bonus, but nothing ever awarded it.
   // The bonus is 1 XP per day of the streak, from day 2, capped at 30.
   group('streak bonus', () {

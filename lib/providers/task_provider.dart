@@ -1,6 +1,7 @@
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import '../data/database_helper.dart';
+import '../data/todays_five_pin_helper.dart' show maxPins;
 import '../data/xp_config.dart';
 import '../models/task.dart';
 import '../models/task_relationship.dart';
@@ -870,8 +871,41 @@ class TaskProvider extends ChangeNotifier {
       taskId: taskId,
       date: today,
     );
+    await _updateAllCompleteBonus(taskId);
     await _db.awardStreakBonusIfDue(today);
     onXpChanged?.call();
+  }
+
+  /// Awards the "all Today's 5 complete" bonus if every task in a full
+  /// Today's 5 is done, or takes it back if one is not. Call after [taskId]
+  /// is marked done or undone. A task outside today's Today's 5 changes
+  /// nothing. Returns true if the bonus was taken back.
+  //
+  // Bug fix: only the Today tab updated the bonus. Before, finishing the fifth
+  // task from All Tasks earned no bonus, and undoing a task from All Tasks
+  // left the 30 XP in place. After, every tab gives the same result.
+  Future<bool> _updateAllCompleteBonus(int taskId) async {
+    final today = todayDateKey();
+    final todaysFive = await _db.getTodaysFiveTaskAndPinIds(today);
+    if (!todaysFive.taskIds.contains(taskId)) return false;
+
+    var allDone = todaysFive.taskIds.length >= maxPins;
+    for (final id in todaysFive.taskIds) {
+      if (!allDone) break;
+      final task = await _db.getTaskById(id);
+      allDone = task != null && (task.isCompleted || task.isWorkedOnToday);
+    }
+    if (allDone) {
+      await _db.insertXpEvent(
+        eventType: XpEventType.todaysFiveComplete,
+        xpAmount: XpAmounts.allTodaysFiveComplete,
+        date: today,
+      );
+      return false;
+    }
+    final deleted =
+        await _db.deleteXpEventForDay(XpEventType.todaysFiveComplete, today);
+    return deleted > 0;
   }
 
   /// Takes back [eventType] XP for [taskId]: only today's event, or the event
@@ -880,7 +914,8 @@ class TaskProvider extends ChangeNotifier {
       {bool anyDay = false}) async {
     final deleted = await _db.deleteXpEventsForTask(
         taskId, eventType, anyDay ? null : todayDateKey());
-    if (deleted > 0) onXpChanged?.call();
+    final bonusRevoked = await _updateAllCompleteBonus(taskId);
+    if (deleted > 0 || bonusRevoked) onXpChanged?.call();
   }
 
   Future<void> markWorkedOn(int taskId) async {

@@ -12,7 +12,7 @@ class XpAmounts {
 
   // Base actions
   static const workedOn = 10; // "Done today"
-  static const taskComplete = 20; // "Done for good"
+  static const taskComplete = 15; // "Done for good"
   static const taskStarted = 5; // Marked in-progress
 
   // Bonuses (additive, stackable), included in the action's own XP event
@@ -25,7 +25,7 @@ class XpAmounts {
   static const maxStreakBonusDays = 30; // Streak days past this add no more
 
   /// XP for one task action: [base] plus its bonuses. For example, "Done
-  /// for good" on a high-priority task in Today's 5 is 20 + 5 + 5 = 30.
+  /// for good" on a high-priority task in Today's 5 is 15 + 5 + 5 = 25.
   static int forTaskAction(int base,
       {required bool isInTodaysFive, required bool isHighPriority}) {
     return base +
