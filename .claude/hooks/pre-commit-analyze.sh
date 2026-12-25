@@ -16,13 +16,14 @@ if echo "$command" | grep -qE '\-\-amend'; then
   exit 0
 fi
 
-# Run flutter analyze
-output=$(flutter analyze 2>&1)
+# Run the same command as the Analyze step in .github/workflows/ci.yml, which
+# explains the flag
+output=$(flutter analyze --no-fatal-infos 2>&1)
 exit_code=$?
 
 if [ $exit_code -ne 0 ]; then
-  # Extract just the issue lines
-  issues=$(echo "$output" | grep -E '^\s*(info|warning|error)\s+•' | head -10)
+  # Extract just the lines that can fail the command
+  issues=$(echo "$output" | grep -E '^\s*(warning|error)\s+•' | head -10)
   jq -n --arg reason "flutter analyze failed. Fix issues before committing:
 $issues" '{
     hookSpecificOutput: {
