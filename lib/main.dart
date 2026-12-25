@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:sqflite_common_ffi_web/sqflite_ffi_web.dart';
+import 'data/database_helper.dart';
 import 'platform/platform_utils.dart'
     if (dart.library.io) 'platform/platform_utils_native.dart' as platform;
 import 'providers/auth_provider.dart';
@@ -98,9 +99,24 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   final _taskListKey = GlobalKey<TaskListScreenState>();
   final _pageController = PageController(initialPage: _defaultTab);
 
+  late final TaskProvider _taskProvider;
+  final _todaysFiveRevision = DatabaseHelper().todaysFiveRevision;
+
+  /// Number shown on the Today tab's icon. Read from the database because
+  /// [TodaysFiveScreen] is not built until the user first opens that tab.
+  int _todayPendingCount = 0;
+
+  /// Counts calls to [_refreshTodayPendingCount], so a slow read cannot
+  /// overwrite the result of a newer one.
+  int _pendingCountRequest = 0;
+
   @override
   void initState() {
     super.initState();
+    _taskProvider = context.read<TaskProvider>();
+    _taskProvider.addListener(_refreshTodayPendingCount);
+    _todaysFiveRevision.addListener(_refreshTodayPendingCount);
+    _refreshTodayPendingCount();
     // Disabled — see notification_service.dart header.
     // NotificationService.onNotificationTap = _navigateToToday;
     WidgetsBinding.instance.addObserver(this);
@@ -118,8 +134,31 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       // Treat a foreground resume like an app open: request a throttled full
       // pull so a device that's been backgrounded reconciles missed changes.
       context.read<SyncService>().pull(fullPullOnOpen: true);
+      // The date may have changed while the app was in the background.
+      _refreshTodayPendingCount();
     }
   }
+
+  /// Re-reads [_todayPendingCount] and rebuilds if it changed.
+  Future<void> _refreshTodayPendingCount() async {
+    final request = ++_pendingCountRequest;
+    try {
+      final count = await DatabaseHelper().getTodaysFivePendingCount();
+      if (!mounted || request != _pendingCountRequest) return;
+      if (count != _todayPendingCount) {
+        setState(() => _todayPendingCount = count);
+      }
+    } catch (e) {
+      debugLog('Failed to count pending Today\'s 5 tasks: $e');
+    }
+  }
+
+  /// Shows [icon] with the pending count on it, or [icon] alone at zero.
+  Widget _withTodayPendingCount(IconData icon) => Badge.count(
+        count: _todayPendingCount,
+        isLabelVisible: _todayPendingCount > 0,
+        child: Icon(icon),
+      );
 
   // Disabled with notification handling. Restore alongside the call sites
   // above and in [dispose] if/when notifications are re-enabled.
@@ -169,6 +208,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _taskProvider.removeListener(_refreshTodayPendingCount);
+    _todaysFiveRevision.removeListener(_refreshTodayPendingCount);
     // Disabled — see notification_service.dart header.
     // NotificationService.onNotificationTap = null;
     _pageController.dispose();
@@ -231,18 +272,18 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           );
         },
         // Destination order MUST match the _tab* indices above.
-        destinations: const [
-          NavigationDestination(
+        destinations: [
+          const NavigationDestination(
             icon: Icon(Icons.star_outline),
             selectedIcon: Icon(Icons.star),
             label: 'Starred',
           ),
           NavigationDestination(
-            icon: Icon(Icons.today_outlined),
-            selectedIcon: Icon(Icons.today),
+            icon: _withTodayPendingCount(Icons.today_outlined),
+            selectedIcon: _withTodayPendingCount(Icons.today),
             label: 'Today',
           ),
-          NavigationDestination(
+          const NavigationDestination(
             icon: Icon(Icons.list_outlined),
             selectedIcon: Icon(Icons.list),
             label: 'All Tasks',

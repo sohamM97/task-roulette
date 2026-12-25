@@ -3142,6 +3142,144 @@ void main() {
 
   });
 
+  group('getTodaysFivePendingCount', () {
+    Future<void> pin(List<int> ids) => db.saveTodaysFiveState(
+          date: todayDateKey(),
+          taskIds: ids,
+          completedIds: {},
+          workedOnIds: {},
+          pinnedIds: ids.toSet(),
+        );
+
+    test('is 0 when nothing is pinned or due today', () async {
+      await db.insertTask(Task(name: 'Unpinned'));
+      expect(await db.getTodaysFivePendingCount(), 0);
+    });
+
+    test('leaves out tasks done today and tasks done for good', () async {
+      final pending = await db.insertTask(Task(name: 'Pending'));
+      final doneToday = await db.insertTask(Task(name: 'Done today'));
+      final doneForGood = await db.insertTask(Task(name: 'Done for good'));
+      await pin([pending, doneToday, doneForGood]);
+      expect(await db.getTodaysFivePendingCount(), 3);
+
+      await db.markWorkedOn(doneToday);
+      await db.completeTask(doneForGood);
+      expect(await db.getTodaysFivePendingCount(), 1);
+
+      await db.unmarkWorkedOn(doneToday);
+      expect(await db.getTodaysFivePendingCount(), 2);
+    });
+
+    test('leaves out a pinned task that gained a subtask', () async {
+      final parent = await db.insertTask(Task(name: 'Parent'));
+      final child = await db.insertTask(Task(name: 'Child'));
+      await pin([parent]);
+      await db.addRelationship(parent, child);
+      expect(await db.getTodaysFivePendingCount(), 0);
+    });
+
+    test('ignores tasks pinned on another day', () async {
+      final id = await db.insertTask(Task(name: 'Yesterday'));
+      await db.saveTodaysFiveState(
+        date: '1999-01-01',
+        taskIds: [id],
+        completedIds: {},
+        workedOnIds: {},
+        pinnedIds: {id},
+      );
+      expect(await db.getTodaysFivePendingCount(), 0);
+    });
+
+    test('counts a task due today once, until it is removed for the day',
+        () async {
+      final due = await db.insertTask(Task(name: 'Due today'));
+      await db.updateTaskDeadline(due, todayDateKey());
+      expect(await db.getTodaysFivePendingCount(), 1,
+          reason: 'The Today tab pins it on load, so it counts before that.');
+
+      await pin([due]);
+      expect(await db.getTodaysFivePendingCount(), 1);
+
+      await pin([]);
+      await db.suppressDeadlineAutoPin(todayDateKey(), due);
+      expect(await db.getTodaysFivePendingCount(), 0);
+    });
+
+    test('counts a pinned task that was last "Done today" yesterday', () async {
+      final id = await db.insertTask(Task(name: 'Worked on yesterday'));
+      await pin([id]);
+      final yesterday = DateTime.now().subtract(const Duration(days: 1));
+      final raw = await db.database;
+      await raw.update(
+          'tasks', {'last_worked_at': yesterday.millisecondsSinceEpoch},
+          where: 'id = ?', whereArgs: [id]);
+      expect(await db.getTodaysFivePendingCount(), 1);
+    });
+
+    test('counts a task flagged completed in Today\'s 5 but not done itself',
+        () async {
+      // The state between undoing "Done today" and the Today tab saving.
+      final id = await db.insertTask(Task(name: 'Undone'));
+      await db.saveTodaysFiveState(
+        date: todayDateKey(),
+        taskIds: [id],
+        completedIds: {id},
+        workedOnIds: {id},
+        pinnedIds: {id},
+      );
+      expect(await db.getTodaysFivePendingCount(), 1);
+    });
+
+    test('leaves out a pinned task that was skipped', () async {
+      final id = await db.insertTask(Task(name: 'Skipped'));
+      await pin([id]);
+      await db.skipTask(id);
+      expect(await db.getTodaysFivePendingCount(), 0);
+    });
+
+    test('counts the leaves under a parent due today', () async {
+      final parent = await db.insertTask(Task(name: 'Due parent'));
+      for (final name in ['Leaf 1', 'Leaf 2']) {
+        await db.addRelationship(
+            parent, await db.insertTask(Task(name: name)));
+      }
+      await db.updateTaskDeadline(parent, todayDateKey());
+      expect(await db.getTodaysFivePendingCount(), 2);
+    });
+
+    test('does not count an overdue task that is not pinned', () async {
+      final id = await db.insertTask(Task(name: 'Overdue'));
+      await db.updateTaskDeadline(id, '1999-01-01');
+      expect(await db.getTodaysFivePendingCount(), 0);
+    });
+  });
+
+  group('todaysFiveRevision', () {
+    test('changes after each local write to Today\'s 5 and its removals',
+        () async {
+      final id = await db.insertTask(Task(name: 'A'));
+      final date = todayDateKey();
+      var changes = 0;
+      void listener() => changes++;
+      db.todaysFiveRevision.addListener(listener);
+      addTearDown(() => db.todaysFiveRevision.removeListener(listener));
+
+      await db.saveTodaysFiveState(
+          date: date, taskIds: [id], completedIds: {}, workedOnIds: {});
+      expect(changes, 1, reason: 'saveTodaysFiveState');
+      await db.suppressDeadlineAutoPin(date, id);
+      expect(changes, 2, reason: 'suppressDeadlineAutoPin');
+      await db.unsuppressDeadlineAutoPin(date, id);
+      expect(changes, 3, reason: 'unsuppressDeadlineAutoPin');
+      await db.deleteTodaysFiveState(date);
+      expect(changes, 4, reason: 'deleteTodaysFiveState');
+
+      await db.getTodaysFivePendingCount();
+      expect(changes, 4, reason: 'Reading the count must not change it.');
+    });
+  });
+
   group('pin-on-add race condition regression', () {
     // Regression test for the pin-on-add bug: when adding a task with pin
     // toggled, refreshSnapshots() (triggered by notifyListeners) could
