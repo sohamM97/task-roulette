@@ -109,8 +109,14 @@ class _FakeFirestoreService extends FirestoreService {
   List<String>? pushedSuppressedSyncIds;
 
   /// Method name → error that method throws. Keys are the [calls] method
-  /// names plus `pullTodaysFive`.
+  /// names plus the full pulls: `pullTasksSince`, `pullAllRelationships`,
+  /// `pullAllDependencies`, `pullAllSchedules` and `pullTodaysFive`.
   final Map<String, Object> failOn = {};
+
+  void _throwIfFailing(String method) {
+    final error = failOn[method];
+    if (error != null) throw error;
+  }
 
   /// If set, the first [pushTasks] call awaits this before returning.
   Completer<void>? gateFirstPushTasks;
@@ -138,8 +144,7 @@ class _FakeFirestoreService extends FirestoreService {
 
   void _record(String method, [List<String> args = const []]) {
     calls.add([method, ...args].join(':'));
-    final error = failOn[method];
-    if (error != null) throw error;
+    _throwIfFailing(method);
   }
 
   @override
@@ -235,6 +240,7 @@ class _FakeFirestoreService extends FirestoreService {
     capturedTaskCursors.add(lastSyncAt);
     await _maybeGate();
     if (throwOnFullTaskPull != null) throw throwOnFullTaskPull!;
+    _throwIfFailing('pullTasksSince');
     return remoteTasks;
   }
 
@@ -248,7 +254,10 @@ class _FakeFirestoreService extends FirestoreService {
 
   @override
   Future<List<({String parentSyncId, String childSyncId})>>
-      pullAllRelationships(String uid, String idToken) async => allRels;
+      pullAllRelationships(String uid, String idToken) async {
+    _throwIfFailing('pullAllRelationships');
+    return allRels;
+  }
 
   @override
   Future<List<({String parentSyncId, String childSyncId, bool deleted})>>
@@ -257,7 +266,10 @@ class _FakeFirestoreService extends FirestoreService {
 
   @override
   Future<List<({String taskSyncId, String dependsOnSyncId})>>
-      pullAllDependencies(String uid, String idToken) async => allDeps;
+      pullAllDependencies(String uid, String idToken) async {
+    _throwIfFailing('pullAllDependencies');
+    return allDeps;
+  }
 
   @override
   Future<List<({String taskSyncId, String dependsOnSyncId, bool deleted})>>
@@ -266,7 +278,10 @@ class _FakeFirestoreService extends FirestoreService {
 
   @override
   Future<List<Map<String, dynamic>>> pullAllSchedules(
-      String uid, String idToken) async => allSchedules;
+      String uid, String idToken) async {
+    _throwIfFailing('pullAllSchedules');
+    return allSchedules;
+  }
 
   @override
   Future<List<Map<String, dynamic>>> pullSchedulesSince(
@@ -275,8 +290,7 @@ class _FakeFirestoreService extends FirestoreService {
   @override
   Future<({List<Map<String, dynamic>> entries, List<String> suppressedSyncIds, int updatedAt})?>
       pullTodaysFive(String uid, String idToken, String date) async {
-    final error = failOn['pullTodaysFive'];
-    if (error != null) throw error;
+    _throwIfFailing('pullTodaysFive');
     return todaysFive;
   }
 
@@ -1168,26 +1182,53 @@ void main() {
       expect(await sync.needsInitialMigration(), isFalse);
     });
 
-    // [Documents actual behaviour] The wipe runs before the cloud reads, so a
-    // failure part-way leaves local data deleted and only part of the cloud
-    // copy loaded. The error is reported; nothing is rolled back.
-    test('a replaceLocalWithCloud failure after the wipe reports an error and '
-        'leaves the local data deleted', () async {
+    // Bug: the wipe ran before the cloud reads, so a read that failed part-way
+    // left the local data deleted and only part of the cloud copy loaded.
+    for (final method in [
+      'pullTasksSince',
+      'pullAllRelationships',
+      'pullAllDependencies',
+      'pullAllSchedules',
+      'pullTodaysFive',
+    ]) {
+      test('replaceLocalWithCloud keeps local data when $method fails',
+          () async {
+        SharedPreferences.setMockInitialValues({});
+        await db.insertTask(Task(name: 'Local only', syncId: 'local-only'));
+        final auth = _FakeAuthProvider();
+        final fakeFs = _FakeFirestoreService()
+          ..remoteTasks = [Task(name: 'Cloud', syncId: 'cloud', updatedAt: 1)]
+          ..failOn[method] = FirestoreException('Pull failed: 500');
+        final sync = SyncService(auth, firestore: fakeFs);
+
+        await sync.replaceLocalWithCloud();
+
+        expect(auth.syncStatus, SyncStatus.error);
+        expect(auth.syncError, 'Sync failed — please try again');
+        expect(await db.getAllTaskSyncIds(), ['local-only']);
+        expect(sync.dataChangeGeneration, 0);
+        expect(await sync.needsInitialMigration(), isTrue);
+      });
+    }
+
+    // The wipe and the inserts share one transaction, so a row that cannot be
+    // written restores the local data. This schedule has no sync_id.
+    test('replaceLocalWithCloud keeps local data when a cloud row cannot be '
+        'written', () async {
       SharedPreferences.setMockInitialValues({});
       await db.insertTask(Task(name: 'Local only', syncId: 'local-only'));
       final auth = _FakeAuthProvider();
       final fakeFs = _FakeFirestoreService()
         ..remoteTasks = [Task(name: 'Cloud', syncId: 'cloud', updatedAt: 1)]
-        ..failOn['pullTodaysFive'] = FirestoreException('Pull failed: 500');
+        ..allSchedules = [
+          {'task_sync_id': 'cloud', 'day_of_week': 5, 'updated_at': 1},
+        ];
       final sync = SyncService(auth, firestore: fakeFs);
 
       await sync.replaceLocalWithCloud();
 
       expect(auth.syncStatus, SyncStatus.error);
-      expect(auth.syncError, 'Sync failed — please try again');
-      expect(await db.getAllTaskSyncIds(), ['cloud']);
-      expect(sync.dataChangeGeneration, 0);
-      expect(await sync.needsInitialMigration(), isTrue);
+      expect(await db.getAllTaskSyncIds(), ['local-only']);
     });
 
     test('replaceLocalWithCloud with a failed token refresh keeps local data',
