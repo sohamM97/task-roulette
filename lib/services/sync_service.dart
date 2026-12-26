@@ -98,8 +98,12 @@ class SyncService {
   /// days. XP events are never removed, so reading them all on every full
   /// pull (~24 a day across two open devices) would pass Firestore's free
   /// 50K reads/day within about a year. Changes to older events still arrive
-  /// through delta pulls; the first sync on a device reads them all.
+  /// through the delta query, which forced full pulls run too. A device reads
+  /// them all on its first sync or after [_tombstoneMaxAge] without a pull.
   static const _xpFullPullWindowDays = 30;
+
+  /// Full pulls delete tombstones older than this from Firestore.
+  static const _tombstoneMaxAge = Duration(days: 7);
 
   /// [firestore] is injectable so tests can drive `pull`/`push` against a fake
   /// Firestore without real network/env config; production passes nothing.
@@ -620,7 +624,8 @@ class SyncService {
 
       final prefs = await SharedPreferences.getInstance();
       var lastSyncAt = prefs.getInt(_prefsKeyLastSyncAt);
-      final isFirstSync = lastSyncAt == null;
+      // The XP pull needs the saved cursor even when lastSyncAt is cleared below.
+      final savedCursor = lastSyncAt;
 
       // Full reconciliation (clear lastSyncAt) is forced in two cases, both of
       // which catch updates missed by delta pulls (e.g. when lastSyncAt advanced
@@ -850,7 +855,7 @@ class SyncService {
         // Clean up old tombstones (fire-and-forget, best-effort).
         // Only on full pull (app startup) — when all devices have had
         // a chance to see the tombstones.
-        const tombstoneMaxAge = Duration(days: 7);
+        const tombstoneMaxAge = _tombstoneMaxAge;
         // CR-fix I-49: purge old task tombstones too (added with task soft-delete).
         _firestore.cleanupTombstones(uid, idToken, 'tasks', tombstoneMaxAge).catchError(
             (e) => debugLog('Tombstone cleanup (tasks) failed: $e'));
@@ -860,17 +865,27 @@ class SyncService {
             (e) => debugLog('Tombstone cleanup (dependencies) failed: $e'));
         _firestore.cleanupTombstones(uid, idToken, 'schedules', tombstoneMaxAge).catchError(
             (e) => debugLog('Tombstone cleanup (schedules) failed: $e'));
-        _firestore.cleanupTombstones(uid, idToken, 'xp_events', tombstoneMaxAge).catchError(
-            (e) => debugLog('Tombstone cleanup (xp_events) failed: $e'));
       }
 
-      // Pull xp_events: delta when possible, full on first sync. Same pattern
-      // as schedules — a removal is skipped while a local add is still queued,
-      // so XP earned since the last push isn't wiped by a pull that beats it.
+      // Pull xp_events: a delta on every pull, plus a comparison with the
+      // cloud's events on full pulls. A removal is skipped while a local add
+      // is still queued, so XP earned since the last push isn't wiped by a
+      // pull that beats it.
       final pendingXpEventKeys = await _db.getPendingSyncAddKeys('xp_event');
-      if (lastSyncAt != null) {
+      // The first sync reads all XP history. So does a device whose last pull
+      // is older than _tombstoneMaxAge: the tombstones it missed may already
+      // be cleaned up, so a delta would not show those removals.
+      final readAllXp = savedCursor == null ||
+          DateTime.now().millisecondsSinceEpoch - savedCursor >=
+              _tombstoneMaxAge.inMilliseconds;
+      if (!readAllXp) {
+        // Bug fix: a forced full pull used to skip this query and read only
+        // the last _xpFullPullWindowDays days, then move the cursor on. A
+        // removal of older XP made by another device was then never read, and
+        // XP totals differed between devices for good. The delta now runs on
+        // forced full pulls too, from the cursor saved by the last pull.
         final recentXpEvents =
-            await _firestore.pullXpEventsSince(uid, idToken, lastSyncAt);
+            await _firestore.pullXpEventsSince(uid, idToken, savedCursor);
         for (final xpEvent in recentXpEvents) {
           final syncId = xpEvent['sync_id'] as String;
           if (xpEvent['deleted'] == true) {
@@ -882,10 +897,9 @@ class SyncService {
             anyChange = true;
           }
         }
-      } else {
-        // The first sync reads all XP history; a forced full pull reads only
-        // the last _xpFullPullWindowDays days.
-        final sinceDate = isFirstSync
+      }
+      if (isFullPull || readAllXp) {
+        final sinceDate = readAllXp
             ? null
             : dateKeyFor(DateTime.now()
                 .subtract(const Duration(days: _xpFullPullWindowDays)));
@@ -910,6 +924,11 @@ class SyncService {
             anyChange = true;
           }
         }
+      }
+      if (isFullPull) {
+        // After the XP delta, which has to read these tombstones first.
+        _firestore.cleanupTombstones(uid, idToken, 'xp_events', _tombstoneMaxAge).catchError(
+            (e) => debugLog('Tombstone cleanup (xp_events) failed: $e'));
       }
 
       // Pull Today's 5 state (+ deadline suppressions)
