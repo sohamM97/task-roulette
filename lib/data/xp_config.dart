@@ -135,6 +135,11 @@ class RankConfig {
   ) =>
       'assets/rank_characters/${rankClass.name}_${gender.name}_$tierIndex.webp';
 
+  /// Asset path of the "Change character" button's icon for [rankClass]: a
+  /// helmet, hood or wizard hat inside two circling arrows.
+  static String changeIconAsset(RankClass rankClass) =>
+      'assets/rank_characters/change_${rankClass.name}.webp';
+
   /// Progress fraction (0.0–1.0) within the current rank tier.
   /// Returns 1.0 if at max rank.
   static double progressFraction(int totalXp, int currentMin, int? nextMin) {

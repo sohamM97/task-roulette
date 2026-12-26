@@ -121,6 +121,23 @@ void main() {
       expect(character('mage_female_0'), findsOneWidget);
     });
 
+    testWidgets('its button shows the icon of the saved class', (tester) async {
+      String buttonIcon() {
+        final icon = tester.widget<ImageIcon>(find.descendant(
+          of: find.byTooltip('Change character'),
+          matching: find.byType(ImageIcon),
+        ));
+        return (icon.image! as AssetImage).assetName;
+      }
+
+      await selectFemaleMage(tester);
+      expect(buttonIcon(), RankConfig.changeIconAsset(RankClass.adventurer));
+
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(buttonIcon(), RankConfig.changeIconAsset(RankClass.mage));
+    });
+
     testWidgets('closing it without Save keeps the character', (tester) async {
       await selectFemaleMage(tester);
 

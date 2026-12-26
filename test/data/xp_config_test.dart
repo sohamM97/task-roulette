@@ -131,8 +131,10 @@ void main() {
     });
   });
 
-  test('every class, gender and rank has a character image', () {
+  test('every class has a button icon and a character for each rank', () {
     for (final rankClass in RankClass.values) {
+      final icon = RankConfig.changeIconAsset(rankClass);
+      expect(File(icon).existsSync(), isTrue, reason: icon);
       for (final gender in RankGender.values) {
         for (var tier = 0; tier < RankConfig.tiers.length; tier++) {
           final path = RankConfig.characterAsset(rankClass, gender, tier);

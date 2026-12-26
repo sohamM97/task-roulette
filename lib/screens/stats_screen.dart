@@ -45,10 +45,19 @@ class StatsScreenState extends State<StatsScreen>
       appBar: AppBar(
         title: const Text('Stats'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.swap_horiz),
-            tooltip: 'Change character',
-            onPressed: _showClassPicker,
+          Consumer<ProgressionProvider>(
+            builder: (context, provider, _) => IconButton(
+              icon: ImageIcon(
+                AssetImage(RankConfig.changeIconAsset(provider.rankClass)),
+                // The default 24 makes the symbol inside the arrows too small
+                // to read.
+                size: 36,
+              ),
+              // Keeps the button at the standard 48 px with the larger icon.
+              padding: const EdgeInsets.all(6),
+              tooltip: 'Change character',
+              onPressed: _showClassPicker,
+            ),
           ),
           Consumer<ThemeProvider>(
             builder: (context, themeProvider, _) {
