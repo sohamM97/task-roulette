@@ -1995,6 +1995,9 @@ void main() {
     Future<String> onlyXpSyncId() async =>
         (await db.getAllXpEventSyncIds()).single;
 
+    /// Preference of a device that has downloaded all XP history before.
+    const xpLoaded = {'sync_xp_history_loaded_for': 'test-uid'};
+
     /// Sync cursor of a device that last pulled [daysAgo] days ago.
     int cursorFrom(int daysAgo) => DateTime.now()
         .subtract(Duration(days: daysAgo))
@@ -2052,7 +2055,7 @@ void main() {
     test('a delta pull removes a local XP event tombstoned in the cloud',
         () async {
       SharedPreferences.setMockInitialValues(
-          {'sync_last_sync_at': cursorFrom(1)});
+          {...xpLoaded, 'sync_last_sync_at': cursorFrom(1)});
       await db.upsertXpEventFromRemote(
         syncId: 'gone',
         eventType: 'todays_five_complete',
@@ -2100,7 +2103,7 @@ void main() {
         // pull inserted it again. A redo then found that row and left the
         // removal queued, and the push removed XP the user had earned.
         SharedPreferences.setMockInitialValues({
-          'sync_last_sync_at': cursorFrom(1),
+          ...xpLoaded, 'sync_last_sync_at': cursorFrom(1),
           'sync_pull_cycle_count': cycleCount,
         });
         final today = todayDateKey();
@@ -2156,7 +2159,7 @@ void main() {
     test('XP earned again while a delta pull waits for its removal is kept',
         () async {
       SharedPreferences.setMockInitialValues(
-          {'sync_last_sync_at': cursorFrom(1)});
+          {...xpLoaded, 'sync_last_sync_at': cursorFrom(1)});
       Future<int> award() => db.insertXpEvent(
           eventType: 'todays_five_complete',
           xpAmount: 30,
@@ -2183,7 +2186,7 @@ void main() {
       // Bug: every 5-minute pull read every XP event, which eats the
       // Firestore free-tier read quota that delta pulls exist to protect.
       SharedPreferences.setMockInitialValues(
-          {'sync_last_sync_at': cursorFrom(1)});
+          {...xpLoaded, 'sync_last_sync_at': cursorFrom(1)});
       final fakeFs = _FakeFirestoreService();
       final sync = SyncService(_FakeAuthProvider(), firestore: fakeFs);
 
@@ -2259,7 +2262,7 @@ void main() {
       // cursor on, so this tombstone was never read and the XP stayed.
       final cursor = cursorFrom(1);
       SharedPreferences.setMockInitialValues({
-        'sync_last_sync_at': cursor,
+        ...xpLoaded, 'sync_last_sync_at': cursor,
         'sync_pull_cycle_count': 9,
       });
       await insertOldXpEvent();
@@ -2277,7 +2280,7 @@ void main() {
     test('a forced full pull reads XP removals before cleaning them up',
         () async {
       SharedPreferences.setMockInitialValues({
-        'sync_last_sync_at': cursorFrom(1),
+        ...xpLoaded, 'sync_last_sync_at': cursorFrom(1),
         'sync_pull_cycle_count': 9,
       });
       final fakeFs = _FakeFirestoreService();
@@ -2294,7 +2297,7 @@ void main() {
       // Another device may have cleaned up the tombstone by now, so only the
       // event's absence from the cloud shows that it was removed.
       SharedPreferences.setMockInitialValues({
-        'sync_last_sync_at': cursorFrom(8),
+        ...xpLoaded, 'sync_last_sync_at': cursorFrom(8),
         'sync_pull_cycle_count': 0,
       });
       await insertOldXpEvent();
@@ -2311,7 +2314,7 @@ void main() {
     // would pass Firestore's free 50K/day after about a year.
     test('a periodic full pull reads only the last 30 days of XP', () async {
       SharedPreferences.setMockInitialValues({
-        'sync_last_sync_at': cursorFrom(1),
+        ...xpLoaded, 'sync_last_sync_at': cursorFrom(1),
         'sync_pull_cycle_count': 9,
       });
       final fakeFs = _FakeFirestoreService();
@@ -2325,7 +2328,7 @@ void main() {
       // The window's full pull does not see older events, so it must not
       // read their absence as a deletion.
       SharedPreferences.setMockInitialValues({
-        'sync_last_sync_at': cursorFrom(1),
+        ...xpLoaded, 'sync_last_sync_at': cursorFrom(1),
         'sync_pull_cycle_count': 9,
       });
       await insertOldXpEvent();
@@ -2344,6 +2347,60 @@ void main() {
       await SyncService(_FakeAuthProvider(), firestore: fakeFs).pull();
 
       expect(await db.getTotalXp(), 10);
+    });
+
+    test('the pull after "Merge both" downloads all XP history once', () async {
+      // Bug: the merge sets the sync cursor without downloading any XP, so the
+      // pull after it read only the last 30 days and older XP stayed missing.
+      SharedPreferences.setMockInitialValues({});
+      final fakeFs = _FakeFirestoreService()
+        ..allXpEvents = [
+          {
+            'sync_id': 'old',
+            'event_type': 'worked_on',
+            'xp_amount': 10,
+            'task_sync_id': null,
+            'date': dayKey(60),
+            'created_at': 1,
+          },
+        ];
+      final sync = SyncService(_FakeAuthProvider(), firestore: fakeFs);
+      await sync.initialMigration();
+
+      await sync.pull(fullPullOnOpen: true);
+      expect(await db.getTotalXp(), 10);
+
+      await sync.pull();
+      expect(fakeFs.xpFullPullSinceDates, [null]);
+    });
+
+    test('a device that synced before it had XP downloads all XP history',
+        () async {
+      // The cursor comes from an app version without XP.
+      SharedPreferences.setMockInitialValues({
+        'sync_last_sync_at': cursorFrom(2),
+        'sync_pull_cycle_count': 0,
+      });
+      final fakeFs = _FakeFirestoreService();
+
+      await SyncService(_FakeAuthProvider(), firestore: fakeFs).pull();
+
+      expect(fakeFs.xpFullPullSinceDates, [null]);
+    });
+
+    test('a failed pull does not count as downloading the XP history',
+        () async {
+      SharedPreferences.setMockInitialValues(
+          {'sync_last_sync_at': cursorFrom(2)});
+      final fakeFs = _FakeFirestoreService()
+        ..duringXpPull = () async => throw FirestoreException('offline');
+      final sync = SyncService(_FakeAuthProvider(), firestore: fakeFs);
+      await sync.pull();
+      fakeFs.duringXpPull = null;
+
+      await sync.pull();
+
+      expect(fakeFs.xpFullPullSinceDates, [null, null]);
     });
 
     test('the first sync on a device downloads all XP history', () async {

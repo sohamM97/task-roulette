@@ -87,6 +87,9 @@ class SyncService {
 
   static const _prefsKeyLastSyncAt = 'sync_last_sync_at';
   static const _prefsKeyInitialMigrationDone = 'sync_initial_migration_done';
+
+  /// The uid whose whole XP history this device has downloaded.
+  static const _prefsKeyXpHistoryLoadedFor = 'sync_xp_history_loaded_for';
   // The Today's 5 LWW timestamp is owned + stamped by DatabaseHelper (every
   // local save stamps it); we only read it here — see
   // [DatabaseHelper.prefsKeyTodaysFivePersistedAt].
@@ -99,7 +102,7 @@ class SyncService {
   /// pull (~24 a day across two open devices) would pass Firestore's free
   /// 50K reads/day within about a year. Changes to older events still arrive
   /// through the delta query, which forced full pulls run too. A device reads
-  /// them all on its first sync or after [_tombstoneMaxAge] without a pull.
+  /// them all once per account, and after [_tombstoneMaxAge] without a pull.
   static const _xpFullPullWindowDays = 30;
 
   /// Full pulls delete tombstones older than this from Firestore.
@@ -871,10 +874,16 @@ class SyncService {
       // cloud's events on full pulls. The DB helper skips a removal while a
       // local add is still queued, so XP earned since the last push isn't
       // wiped by a pull that beats it.
-      // The first sync reads all XP history. So does a device whose last pull
-      // is older than _tombstoneMaxAge: the tombstones it missed may already
-      // be cleaned up, so a delta would not show those removals.
+      // A device reads all XP history once per account. A saved cursor does not
+      // show that it has: "Merge both" sets one without downloading XP, and so
+      // did app versions without XP. Bug fix: such devices used to read only
+      // the last _xpFullPullWindowDays days and never got the older XP.
+      //
+      // A device whose last pull is older than _tombstoneMaxAge also reads it
+      // all: the tombstones it missed may already be cleaned up, so a delta
+      // would not show those removals.
       final readAllXp = savedCursor == null ||
+          prefs.getString(_prefsKeyXpHistoryLoadedFor) != uid ||
           DateTime.now().millisecondsSinceEpoch - savedCursor >=
               _tombstoneMaxAge.inMilliseconds;
       if (!readAllXp) {
@@ -920,6 +929,7 @@ class SyncService {
             if (removed) anyChange = true;
           }
         }
+        if (readAllXp) await prefs.setString(_prefsKeyXpHistoryLoadedFor, uid);
       }
       if (isFullPull) {
         // After the XP delta, which has to read these tombstones first.
