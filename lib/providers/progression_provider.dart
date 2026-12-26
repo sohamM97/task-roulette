@@ -42,11 +42,16 @@ class ProgressionProvider extends ChangeNotifier {
   bool _classChosen = false;
   bool get classChosen => _classChosen;
 
-  static const _recentWinsLimit = 20;
+  /// The most rows kept in each of [recentWins] and [recentlyStarted].
+  static const _recentLimit = 20;
   List<RecentWin> _recentWins = const [];
+  List<RecentStart> _recentlyStarted = const [];
 
   /// The latest tasks worked on or finished, newest first.
   List<RecentWin> get recentWins => _recentWins;
+
+  /// The latest tasks started and still in progress, newest first.
+  List<RecentStart> get recentlyStarted => _recentlyStarted;
 
   // --- Weekly stats ---
   int _completedToday = 0;
@@ -75,7 +80,8 @@ class ProgressionProvider extends ChangeNotifier {
     _totalXp = await _db.getTotalXp();
     _updateRank();
 
-    _recentWins = await _db.getRecentWins(limit: _recentWinsLimit);
+    _recentWins = await _db.getRecentWins(limit: _recentLimit);
+    _recentlyStarted = await _db.getRecentlyStarted(limit: _recentLimit);
 
     final monday = _currentMonday();
     final completions = await _db.getCompletionsForWeek(monday);

@@ -260,6 +260,61 @@ void main() {
     });
   });
 
+  group('getRecentlyStarted', () {
+    Future<int> start(String name, String date) async {
+      final taskId = await db.insertTask(Task(name: name));
+      await db.startTask(taskId);
+      await db.insertXpEvent(
+          eventType: XpEventType.taskStarted,
+          xpAmount: 5,
+          taskId: taskId,
+          date: date);
+      return taskId;
+    }
+
+    test('lists in-progress tasks that earned start XP, newest first',
+        () async {
+      await start('Report', '2026-01-05');
+      await start('Taxes', '2026-01-06');
+
+      expect(await db.getRecentlyStarted(limit: 5), [
+        (taskName: 'Taxes', xp: 5, date: '2026-01-06'),
+        (taskName: 'Report', xp: 5, date: '2026-01-05'),
+      ]);
+    });
+
+    test('leaves out tasks that are finished, skipped, stopped or deleted',
+        () async {
+      await db.completeTask(await start('Finished', '2026-01-05'));
+      await db.skipTask(await start('Skipped', '2026-01-05'));
+      await db.unstartTask(await start('Stopped', '2026-01-05'));
+      await db.deleteTaskWithRelationships(await start('Deleted', '2026-01-05'));
+
+      expect(await db.getRecentlyStarted(limit: 5), isEmpty);
+    });
+
+    test('leaves out a task that "Done today" started without start XP',
+        () async {
+      final taskId = await db.insertTask(Task(name: 'Worked on'));
+      await db.startTask(taskId);
+      await db.insertXpEvent(
+          eventType: XpEventType.workedOn,
+          xpAmount: 10,
+          taskId: taskId,
+          date: '2026-01-05');
+
+      expect(await db.getRecentlyStarted(limit: 5), isEmpty);
+    });
+
+    test('returns at most the limit', () async {
+      for (var i = 1; i <= 4; i++) {
+        await start('Task $i', '2026-01-0$i');
+      }
+      final started = await db.getRecentlyStarted(limit: 3);
+      expect(started.map((s) => s.taskName), ['Task 4', 'Task 3', 'Task 2']);
+    });
+  });
+
   group('getWeekActiveDays', () {
     // Baseline: counts distinct active days in a week
     test('counts distinct active days', () async {

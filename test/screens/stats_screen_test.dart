@@ -224,4 +224,109 @@ void main() {
       expect(find.textContaining('this week'), findsNothing);
     });
   });
+
+  group('Recently started', () {
+    Future<void> addWin() async {
+      final id = await db.insertTask(Task(name: 'File taxes'));
+      await db.insertXpEvent(
+          eventType: XpEventType.taskComplete,
+          xpAmount: 20,
+          taskId: id,
+          date: todayDateKey());
+    }
+
+    Future<void> addStarted() async {
+      final id = await db.insertTask(Task(name: 'Write report'));
+      await db.startTask(id);
+      await db.insertXpEvent(
+          eventType: XpEventType.taskStarted,
+          xpAmount: 5,
+          taskId: id,
+          date: todayDateKey());
+    }
+
+    testWidgets('is hidden when there are only wins', (tester) async {
+      await useTallWindow(tester);
+      await tester.runAsync(addWin);
+      await pumpStats(tester);
+
+      expect(find.text('Recent wins'), findsOneWidget);
+      expect(find.text('Recently started'), findsNothing);
+    });
+
+    testWidgets('is shown alone when there are no wins', (tester) async {
+      await useTallWindow(tester);
+      await tester.runAsync(addStarted);
+      await pumpStats(tester);
+
+      expect(find.text('Recent wins'), findsNothing);
+      expect(find.text('Recently started'), findsOneWidget);
+      expect(find.text('Write report'), findsOneWidget);
+      expect(find.text('Started · Today'), findsOneWidget);
+      expect(find.text('+5 XP'), findsOneWidget);
+    });
+
+    testWidgets('sits to the right of the wins, with XP on the second line '
+        'on a phone', (tester) async {
+      await useTallWindow(tester);
+      await tester.runAsync(() async {
+        await addWin();
+        await addStarted();
+      });
+      await pumpStats(tester);
+
+      final wins = tester.getTopLeft(find.text('Recent wins'));
+      final started = tester.getTopLeft(find.text('Recently started'));
+      expect(started.dy, wins.dy);
+      expect(started.dx, greaterThan(wins.dx));
+      expect(find.text('Today · +20 XP'), findsOneWidget);
+      expect(find.text('Today · +5 XP'), findsOneWidget);
+
+      final colorScheme =
+          Theme.of(tester.element(find.text('Recent wins'))).colorScheme;
+      expect(tester.widget<Icon>(find.byIcon(Icons.check_circle)).color,
+          colorScheme.primary);
+      expect(tester.widget<Icon>(find.byIcon(Icons.play_circle_filled)).color,
+          colorScheme.tertiary);
+    });
+
+    // Bug: on a phone the "Recently started" title and "Yesterday · +20 XP"
+    // wrapped, and the card with fewer rows was shorter than the other.
+    testWidgets('has one-line text and equal card heights on a phone',
+        (tester) async {
+      await useTallWindow(tester);
+      await tester.runAsync(() async {
+        await addWin();
+        await addWin();
+        await addStarted();
+      });
+      await pumpStats(tester);
+
+      double height(String text) =>
+          tester.getSize(find.text(text).first).height;
+      expect(height('Recently started'), lessThan(25));
+      expect(height('Today · +20 XP'), lessThan(25));
+
+      Finder cardOf(String title) =>
+          find.ancestor(of: find.text(title), matching: find.byType(Card));
+      expect(tester.getSize(cardOf('Recently started')),
+          tester.getSize(cardOf('Recent wins')));
+    });
+
+    testWidgets('keeps the full rows side by side in a wide window',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1000, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.runAsync(() async {
+        await addWin();
+        await addStarted();
+      });
+      await pumpStats(tester);
+
+      expect(tester.getTopLeft(find.text('Recently started')).dy,
+          tester.getTopLeft(find.text('Recent wins')).dy);
+      expect(find.text('Finished · Today'), findsOneWidget);
+      expect(find.text('Started · Today'), findsOneWidget);
+    });
+  });
 }

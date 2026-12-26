@@ -3924,6 +3924,31 @@ class DatabaseHelper {
     ];
   }
 
+  /// Returns the tasks in progress that earned start XP, newest first, at most
+  /// [limit]. Finished, skipped, stopped and deleted tasks are left out.
+  Future<List<RecentStart>> getRecentlyStarted({required int limit}) async {
+    final db = await database;
+    final rows = await db.rawQuery('''
+      SELECT t.name, xe.xp_amount, xe.date
+      FROM xp_events xe
+      JOIN tasks t ON t.id = xe.task_id
+      WHERE xe.event_type = ?
+        AND t.started_at IS NOT NULL
+        AND t.completed_at IS NULL
+        AND t.skipped_at IS NULL
+      ORDER BY xe.created_at DESC, xe.id DESC
+      LIMIT ?
+    ''', [XpEventType.taskStarted, limit]);
+    return [
+      for (final row in rows)
+        (
+          taskName: row['name'] as String,
+          xp: row['xp_amount'] as int,
+          date: row['date'] as String,
+        ),
+    ];
+  }
+
   /// Returns number of active days in the given week (0–7).
   Future<int> getWeekActiveDays(String mondayDate) async {
     final monday = DateTime.parse(mondayDate);
