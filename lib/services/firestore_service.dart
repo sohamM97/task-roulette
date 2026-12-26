@@ -1214,7 +1214,12 @@ class FirestoreService {
         },
       }),
     );
-    if (response.statusCode != 200) return; // Best-effort cleanup
+    if (response.statusCode != 200) {
+      // Tombstones that stay don't affect sync, so log and don't throw.
+      debugLog('cleanupTombstones($collectionId): query failed '
+          '(${response.statusCode}) ${response.body}');
+      return;
+    }
     final decoded = json.decode(response.body);
     if (decoded is! List) return;
     final writes = <Map<String, dynamic>>[];

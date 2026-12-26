@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -3061,6 +3062,23 @@ void main() {
 
       // Query + both commit batches: a failed batch does not stop the next.
       expect(rec.requests.length, 3);
+    });
+
+    test('logs a failed query with its status and response', () async {
+      final logged = <String?>[];
+      final originalDebugPrint = debugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) => logged.add(message);
+      try {
+        final rec =
+            recordingClient((_) => http.Response('index required', 400));
+        await FirestoreService(client: rec.client).cleanupTombstones(
+            'u', 'tok', 'xp_events', const Duration(days: 30));
+      } finally {
+        debugPrint = originalDebugPrint;
+      }
+
+      expect(logged,
+          ['cleanupTombstones(xp_events): query failed (400) index required']);
     });
 
     test('does nothing when the query response is not a list', () async {
