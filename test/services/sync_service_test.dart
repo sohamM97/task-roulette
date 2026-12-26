@@ -287,6 +287,9 @@ class _FakeFirestoreService extends FirestoreService {
   /// The `lastSyncAt` of every [pullXpEventsSince] call, in call order.
   final List<int> xpDeltaCursors = [];
 
+  /// Runs while an XP pull is waiting for the cloud's reply.
+  Future<void> Function()? duringXpPull;
+
   /// Whether `xp_events` tombstones were cleaned up before an XP delta pull.
   bool xpCleanedBeforeDelta = false;
 
@@ -294,6 +297,7 @@ class _FakeFirestoreService extends FirestoreService {
   Future<List<Map<String, dynamic>>> pullXpEventsSince(
       String uid, String idToken, int lastSyncAt) async {
     xpDeltaCursors.add(lastSyncAt);
+    await duringXpPull?.call();
     if (cleanedCollections.contains('xp_events')) xpCleanedBeforeDelta = true;
     return xpSince;
   }
@@ -306,6 +310,7 @@ class _FakeFirestoreService extends FirestoreService {
       String uid, String idToken, {String? sinceDate}) async {
     xpFullPulls++;
     xpFullPullSinceDates.add(sinceDate);
+    await duringXpPull?.call();
     return allXpEvents
         .where((e) => sinceDate == null ||
             (e['date'] as String).compareTo(sinceDate) >= 0)
@@ -2128,6 +2133,50 @@ void main() {
         expect(await db.getTotalXp(), 30);
       });
     }
+
+    test('XP earned while a full pull waits for the cloud is kept and pushed',
+        () async {
+      // Bug: the list of queued XP was read before the request, so the pull
+      // took the new event for one deleted in the cloud and removed it.
+      SharedPreferences.setMockInitialValues({});
+      final fakeFs = _FakeFirestoreService();
+      fakeFs.duringXpPull = () => db.insertXpEvent(
+          eventType: 'todays_five_complete',
+          xpAmount: 30,
+          date: todayDateKey());
+      final sync = SyncService(_FakeAuthProvider(), firestore: fakeFs);
+
+      await sync.pull();
+      expect(await db.getTotalXp(), 30);
+
+      await sync.push();
+      expect(fakeFs.pushedXpSyncIds, hasLength(1));
+    });
+
+    test('XP earned again while a delta pull waits for its removal is kept',
+        () async {
+      SharedPreferences.setMockInitialValues(
+          {'sync_last_sync_at': cursorFrom(1)});
+      Future<int> award() => db.insertXpEvent(
+          eventType: 'todays_five_complete',
+          xpAmount: 30,
+          date: todayDateKey());
+      await award();
+      final syncId = await onlyXpSyncId();
+      final fakeFs = _FakeFirestoreService();
+      final sync = SyncService(_FakeAuthProvider(), firestore: fakeFs);
+      await db.deleteXpEventForDay('todays_five_complete', todayDateKey());
+      await sync.push();
+      fakeFs
+        ..xpSince = [
+          {'sync_id': syncId, 'deleted': true},
+        ]
+        ..duringXpPull = award;
+
+      await sync.pull();
+
+      expect(await db.getTotalXp(), 30);
+    });
 
     test('a delta pull does not download the whole xp_events collection',
         () async {

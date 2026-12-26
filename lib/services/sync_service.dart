@@ -868,10 +868,9 @@ class SyncService {
       }
 
       // Pull xp_events: a delta on every pull, plus a comparison with the
-      // cloud's events on full pulls. A removal is skipped while a local add
-      // is still queued, so XP earned since the last push isn't wiped by a
-      // pull that beats it.
-      final pendingXpEventKeys = await _db.getPendingSyncAddKeys('xp_event');
+      // cloud's events on full pulls. The DB helper skips a removal while a
+      // local add is still queued, so XP earned since the last push isn't
+      // wiped by a pull that beats it.
       // The first sync reads all XP history. So does a device whose last pull
       // is older than _tombstoneMaxAge: the tombstones it missed may already
       // be cleaned up, so a delta would not show those removals.
@@ -889,10 +888,8 @@ class SyncService {
         for (final xpEvent in recentXpEvents) {
           final syncId = xpEvent['sync_id'] as String;
           if (xpEvent['deleted'] == true) {
-            if (!pendingXpEventKeys.contains(syncId)) {
-              final removed = await _db.deleteXpEventBySyncId(syncId);
-              if (removed) anyChange = true;
-            }
+            final removed = await _db.deleteXpEventBySyncId(syncId);
+            if (removed) anyChange = true;
           } else if (await _upsertRemoteXpEvent(xpEvent)) {
             anyChange = true;
           }
@@ -918,10 +915,9 @@ class SyncService {
         final localXpEventIds =
             await _db.getAllXpEventSyncIds(sinceDate: sinceDate);
         for (final localSyncId in localXpEventIds) {
-          if (!remoteXpEventIds.contains(localSyncId) &&
-              !pendingXpEventKeys.contains(localSyncId)) {
-            await _db.deleteXpEventBySyncId(localSyncId);
-            anyChange = true;
+          if (!remoteXpEventIds.contains(localSyncId)) {
+            final removed = await _db.deleteXpEventBySyncId(localSyncId);
+            if (removed) anyChange = true;
           }
         }
       }

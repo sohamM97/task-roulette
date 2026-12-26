@@ -1835,6 +1835,7 @@ class DatabaseHelper {
       final map = task.toMap();
       map['sync_status'] = 'pending';
       await txn.insert('tasks', map);
+      await _relinkXpEventsInTxn(txn, [task]);
 
       for (final parentId in parentIds) {
         await txn.insert('task_relationships', {
@@ -2447,6 +2448,7 @@ class DatabaseHelper {
         map['sync_status'] = 'pending';
         await txn.insert('tasks', map);
       }
+      await _relinkXpEventsInTxn(txn, tasks);
 
       // Build sync_id lookup for relationship/dependency sync queue cleanup
       final syncMap = <int, String>{};
@@ -3720,7 +3722,35 @@ class DatabaseHelper {
       taskKey = (rows.isEmpty ? null : rows.first['sync_id'] as String?) ??
           'local-$taskId';
     }
-    return _uuid.v5(Namespace.url.value, '$eventType|$taskKey|$date');
+    return _xpSyncIdFor(eventType, taskKey, date);
+  }
+
+  static String _xpSyncIdFor(String eventType, String taskKey, String date) =>
+      _uuid.v5(Namespace.url.value, '$eventType|$taskKey|$date');
+
+  /// Links the XP events of the restored [tasks] to them again.
+  ///
+  /// Deleting a task sets `task_id` to null on its XP events. An event belongs
+  /// to a task if the sync id made from that task's key matches the event's.
+  Future<void> _relinkXpEventsInTxn(Transaction txn, List<Task> tasks) async {
+    final unlinked = await txn.query('xp_events',
+        columns: ['id', 'event_type', 'date', 'sync_id'],
+        where: 'task_id IS NULL AND event_type != ?',
+        whereArgs: [XpEventType.todaysFiveComplete]);
+    for (final event in unlinked) {
+      for (final task in tasks) {
+        // An event earned before the task had a sync id uses the local key.
+        final taskKeys = [if (task.syncId != null) task.syncId!, 'local-${task.id}'];
+        final isOwner = taskKeys.any((key) =>
+            _xpSyncIdFor(event['event_type'] as String, key,
+                event['date'] as String) ==
+            event['sync_id']);
+        if (!isOwner) continue;
+        await txn.update('xp_events', {'task_id': task.id},
+            where: 'id = ?', whereArgs: [event['id']]);
+        break;
+      }
+    }
   }
 
   /// Deletes the [eventType] XP event(s) of [taskId] on [date], or on every
@@ -4013,12 +4043,22 @@ class DatabaseHelper {
   }
 
   /// Deletes an XP event by sync_id (used during pull reconciliation).
-  /// Queues nothing: the removal came from the cloud. Returns true if a row
-  /// was deleted.
+  /// Queues nothing: the removal came from the cloud. An event with an add
+  /// still queued for the push is kept. Returns true if a row was deleted.
   Future<bool> deleteXpEventBySyncId(String syncId) async {
     final db = await database;
+    // Bug fix: the pull used to read the queued adds before asking the cloud,
+    // so XP earned during that request was deleted and never pushed. Checking
+    // the queue in the DELETE itself leaves no gap.
     final deleted = await db.delete('xp_events',
-        where: 'sync_id = ?', whereArgs: [syncId]);
+        where: '''
+          sync_id = ? AND NOT EXISTS (
+            SELECT 1 FROM sync_queue
+            WHERE entity_type = 'xp_event' AND action = 'add'
+              AND key1 = xp_events.sync_id
+          )
+        ''',
+        whereArgs: [syncId]);
     return deleted > 0;
   }
 

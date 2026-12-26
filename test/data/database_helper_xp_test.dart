@@ -499,5 +499,59 @@ void main() {
       final total = await db.getTotalXp();
       expect(total, 20);
     });
+
+    // Bug: undoing a deletion restored the task without its XP events, so it
+    // was missing from the recent wins and its XP could not be undone.
+    Future<int> insertTaskWithWin(String name, String? syncId) async {
+      final taskId = await db.insertTask(Task(name: name, syncId: syncId));
+      await db.insertXpEvent(
+          eventType: XpEventType.workedOn,
+          xpAmount: 10,
+          taskId: taskId,
+          date: '2026-04-01');
+      return taskId;
+    }
+
+    Future<List<String>> winNames() async => [
+          for (final win in await db.getRecentWins(limit: 10)) win.taskName,
+        ];
+
+    for (final syncId in ['t1', null]) {
+      test('undoing a deletion restores the XP link (sync id: $syncId)',
+          () async {
+        final taskId = await insertTaskWithWin('Restored', syncId);
+        final otherId = await insertTaskWithWin('Still deleted', 't2');
+        await db.deleteTaskWithRelationships(otherId);
+        final task = (await db.getAllTasks()).single;
+        await db.deleteTaskWithRelationships(taskId);
+        expect(await winNames(), isEmpty);
+
+        await db.restoreTask(task, [], []);
+
+        expect(await winNames(), ['Restored']);
+        expect(
+            await db.deleteXpEventsForTask(
+                taskId, XpEventType.workedOn, '2026-04-01'),
+            1);
+        expect(await db.getTotalXp(), 10); // the task that stays deleted
+      });
+    }
+
+    test('undoing the deletion of a subtree restores every XP link', () async {
+      final parentId = await insertTaskWithWin('Parent', 'p');
+      final childId = await insertTaskWithWin('Child', 'c');
+      await db.addRelationship(parentId, childId);
+      final tasks = await db.getAllTasks();
+      await db.deleteTaskSubtree(parentId);
+      expect(await winNames(), isEmpty);
+
+      await db.restoreTaskSubtree(
+        tasks: tasks,
+        relationships: [(parentId: parentId, childId: childId)],
+        dependencies: [],
+      );
+
+      expect(await winNames(), unorderedEquals(['Parent', 'Child']));
+    });
   });
 }
