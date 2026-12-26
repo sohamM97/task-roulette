@@ -293,6 +293,23 @@ void main() {
       expect(await db.getRecentlyStarted(limit: 5), isEmpty);
     });
 
+    // Two devices that start one task on different days, before they sync,
+    // each add a start event for it.
+    test('lists a task with two start events once, by the latest', () async {
+      final report = await start('Report', '2026-01-05');
+      await start('Taxes', '2026-01-05');
+      await db.insertXpEvent(
+          eventType: XpEventType.taskStarted,
+          xpAmount: 10,
+          taskId: report,
+          date: '2026-01-06');
+
+      expect(await db.getRecentlyStarted(limit: 5), [
+        (taskName: 'Report', xp: 10, date: '2026-01-06'),
+        (taskName: 'Taxes', xp: 5, date: '2026-01-05'),
+      ]);
+    });
+
     test('leaves out a task that "Done today" started without start XP',
         () async {
       final taskId = await db.insertTask(Task(name: 'Worked on'));

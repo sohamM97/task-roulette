@@ -328,5 +328,87 @@ void main() {
       expect(find.text('Finished · Today'), findsOneWidget);
       expect(find.text('Started · Today'), findsOneWidget);
     });
+
+    testWidgets('names the action on each icon when the rows leave it out',
+        (tester) async {
+      await useTallWindow(tester);
+      await tester.runAsync(() async {
+        await addWin();
+        await addStarted();
+      });
+      await pumpStats(tester);
+
+      String? label(IconData icon) =>
+          tester.widget<Icon>(find.byIcon(icon)).semanticLabel;
+      expect(label(Icons.check_circle), 'Finished');
+      expect(label(Icons.play_circle_filled), 'Started');
+    });
+
+    testWidgets('fits long names and old dates on a narrow phone',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 1400));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final name = 'Write the quarterly report ' * 4;
+      await tester.runAsync(() async {
+        final won = await db.insertTask(Task(name: name));
+        await db.insertXpEvent(
+            eventType: XpEventType.workedOn,
+            xpAmount: 100,
+            taskId: won,
+            date: '2026-01-05');
+        final started = await db.insertTask(Task(name: name));
+        await db.startTask(started);
+        await db.insertXpEvent(
+            eventType: XpEventType.taskStarted,
+            xpAmount: 100,
+            taskId: started,
+            date: '2026-01-05');
+      });
+
+      await pumpStats(tester);
+
+      // A row that overflows its card fails the test by itself.
+      expect(find.text(name), findsNWidgets(2));
+      for (final element in find.text('Jan 5 · +100 XP').evaluate()) {
+        expect((element.renderObject! as RenderBox).size.height, lessThan(25));
+      }
+      expect(find.text('Jan 5 · +100 XP'), findsNWidgets(2));
+    });
+
+    testWidgets('scrolls each of two long lists on its own', (tester) async {
+      await useTallWindow(tester);
+      await tester.runAsync(() async {
+        for (var i = 1; i <= 12; i++) {
+          final won = await db.insertTask(Task(name: 'Win $i'));
+          await db.insertXpEvent(
+              eventType: XpEventType.workedOn,
+              xpAmount: 10,
+              taskId: won,
+              date: '2026-01-05');
+          final started = await db.insertTask(Task(name: 'Start $i'));
+          await db.startTask(started);
+          await db.insertXpEvent(
+              eventType: XpEventType.taskStarted,
+              xpAmount: 5,
+              taskId: started,
+              date: '2026-01-05');
+        }
+      });
+      await pumpStats(tester);
+
+      final winsBox = find.byKey(const ValueKey('recent_wins_list'));
+      final startedBox = find.byKey(const ValueKey('recently_started_list'));
+      expect(tester.getSize(winsBox).height, lessThanOrEqualTo(160));
+      expect(tester.getSize(startedBox).height, lessThanOrEqualTo(160));
+      expect(find.text('Start 1').hitTestable(), findsNothing);
+
+      await tester.drag(startedBox, const Offset(0, -1000));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Start 1').hitTestable(), findsOneWidget);
+      // The wins list stays at its top.
+      expect(find.text('Win 12').hitTestable(), findsOneWidget);
+      expect(find.text('Win 1').hitTestable(), findsNothing);
+    });
   });
 }

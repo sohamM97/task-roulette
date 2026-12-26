@@ -3928,11 +3928,19 @@ class DatabaseHelper {
   /// [limit]. Finished, skipped, stopped and deleted tasks are left out.
   Future<List<RecentStart>> getRecentlyStarted({required int limit}) async {
     final db = await database;
+    // Two devices that start one task on different days, before they sync,
+    // each add a start event for it. The subquery picks the latest event, which
+    // lists the task once.
     final rows = await db.rawQuery('''
       SELECT t.name, xe.xp_amount, xe.date
       FROM xp_events xe
       JOIN tasks t ON t.id = xe.task_id
-      WHERE xe.event_type = ?
+      WHERE xe.id = (
+          SELECT id FROM xp_events
+          WHERE task_id = t.id AND event_type = ?
+          ORDER BY created_at DESC, id DESC
+          LIMIT 1
+        )
         AND t.started_at IS NOT NULL
         AND t.completed_at IS NULL
         AND t.skipped_at IS NULL
