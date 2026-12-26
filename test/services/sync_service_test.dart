@@ -4,7 +4,9 @@ import 'dart:io' show SocketException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:task_roulette/data/character_choice.dart';
 import 'package:task_roulette/data/database_helper.dart';
+import 'package:task_roulette/data/xp_config.dart';
 import 'package:task_roulette/models/task.dart';
 import 'package:task_roulette/models/task_schedule.dart';
 import 'package:task_roulette/providers/auth_provider.dart';
@@ -300,6 +302,28 @@ class _FakeFirestoreService extends FirestoreService {
     await duringXpPull?.call();
     if (cleanedCollections.contains('xp_events')) xpCleanedBeforeDelta = true;
     return xpSince;
+  }
+
+  /// The character saved in "the cloud".
+  CharacterChoice? cloudCharacter;
+
+  /// If set, [pullCharacter] fails with this error.
+  Object? characterError;
+
+  /// Number of times [pullCharacter] was called.
+  int characterPulls = 0;
+
+  @override
+  Future<CharacterChoice?> pullCharacter(String uid, String idToken) async {
+    characterPulls++;
+    if (characterError != null) throw characterError!;
+    return cloudCharacter;
+  }
+
+  @override
+  Future<void> pushCharacter(
+      String uid, String idToken, CharacterChoice choice) async {
+    cloudCharacter = choice;
   }
 
   /// Sync ids of every XP event passed to [pushXpEvents].
@@ -1986,6 +2010,102 @@ void main() {
         SyncStatus.idle, // bulk op
         SyncStatus.idle, // push
       ]);
+    });
+  });
+
+  group('character sync', () {
+    CharacterChoice mage(int updatedAt) => CharacterChoice(
+        rankClass: RankClass.mage,
+        gender: RankGender.female,
+        updatedAt: updatedAt);
+    CharacterChoice warrior(int updatedAt) => CharacterChoice(
+        rankClass: RankClass.warrior,
+        gender: RankGender.male,
+        updatedAt: updatedAt);
+
+    late _FakeFirestoreService fakeFs;
+    late SyncService sync;
+    var dataChanges = 0;
+
+    setUp(() {
+      SharedPreferences.setMockInitialValues({'sync_last_sync_at': 1000});
+      dataChanges = 0;
+      fakeFs = _FakeFirestoreService();
+      sync = SyncService(_FakeAuthProvider(), firestore: fakeFs)
+        ..onDataChanged = () => dataChanges++;
+    });
+
+    test('a device without a character takes the one in the cloud', () async {
+      fakeFs.cloudCharacter = mage(5);
+
+      await sync.pull();
+
+      expect(mage(5).isSameCharacter(await CharacterChoice.load()), isTrue);
+      expect(dataChanges, 1);
+    });
+
+    test('the choice saved last wins, on either side', () async {
+      await warrior(5).save();
+      fakeFs.cloudCharacter = mage(6);
+      await sync.pull();
+      expect(mage(6).isSameCharacter(await CharacterChoice.load()), isTrue);
+
+      await warrior(7).save();
+      await sync.pull();
+      expect(warrior(7).isSameCharacter(fakeFs.cloudCharacter), isTrue);
+      expect(
+          warrior(7).isSameCharacter(await CharacterChoice.load()), isTrue);
+    });
+
+    test('a push sends a new choice once', () async {
+      await mage(5).save();
+
+      await sync.push();
+      expect(mage(5).isSameCharacter(fakeFs.cloudCharacter), isTrue);
+
+      await sync.push();
+      expect(fakeFs.characterPulls, 1);
+    });
+
+    test('a push does not overwrite a newer choice from another device',
+        () async {
+      await warrior(5).save();
+      fakeFs.cloudCharacter = mage(6);
+
+      await sync.push();
+
+      expect(mage(6).isSameCharacter(fakeFs.cloudCharacter), isTrue);
+      expect(mage(6).isSameCharacter(await CharacterChoice.load()), isTrue);
+      expect(dataChanges, 1);
+    });
+
+    test('two undated choices from version 1.5.2 end up the same', () async {
+      SharedPreferences.setMockInitialValues({
+        'sync_last_sync_at': 1000,
+        'progression_rank_class': RankClass.warrior.index,
+      });
+      await sync.pull();
+      expect(warrior(0).isSameCharacter(fakeFs.cloudCharacter), isTrue);
+
+      SharedPreferences.setMockInitialValues({
+        'sync_last_sync_at': 1000,
+        'progression_rank_class': RankClass.mage.index,
+      });
+      await SyncService(_FakeAuthProvider(), firestore: fakeFs).pull();
+      expect(
+          warrior(0).isSameCharacter(await CharacterChoice.load()), isTrue);
+    });
+
+    test('a failure does not stop the rest of the sync', () async {
+      final auth = _FakeAuthProvider();
+      fakeFs.characterError = FirestoreException('denied');
+
+      await SyncService(auth, firestore: fakeFs).pull();
+
+      expect(fakeFs.characterPulls, 1);
+      expect(auth.syncStatus, SyncStatus.synced);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getInt('sync_last_sync_at'), greaterThan(1000));
     });
   });
 

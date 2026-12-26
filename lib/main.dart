@@ -200,9 +200,11 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     syncService.onDataChanged = () {
       if (!mounted) return;
       taskProvider.refreshCurrentView();
-      // A pull may have brought XP earned or revoked on another device.
-      progressionProvider.refresh();
+      // A pull may have brought XP earned or revoked on another device, or a
+      // character chosen there.
+      progressionProvider.init();
     };
+    progressionProvider.onCharacterSaved = () => syncService.schedulePush();
 
     try {
       await authProvider.init();

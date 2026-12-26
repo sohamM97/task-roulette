@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
+import '../data/character_choice.dart';
+import '../data/xp_config.dart';
 import '../models/task.dart';
 import '../utils/display_utils.dart' show debugLog;
 
@@ -880,6 +882,72 @@ class FirestoreService {
       });
     }
     return (entries: entries, suppressedSyncIds: suppressedSyncIds, updatedAt: updatedAt);
+  }
+
+  // --- Character ---
+
+  /// Saves the user's character as one document:
+  /// users/{uid}/settings/character
+  Future<void> pushCharacter(
+    String uid,
+    String idToken,
+    CharacterChoice choice,
+  ) async {
+    final commitUrl = Uri.parse(
+      'https://firestore.googleapis.com/v1/projects/$_projectId/databases/(default)/documents:commit',
+    );
+    final response = await _post(
+      commitUrl,
+      headers: _headers(idToken),
+      body: json.encode({
+        'writes': [
+          {
+            'update': {
+              'name':
+                  'projects/$_projectId/databases/(default)/documents/users/$uid/settings/character',
+              'fields': {
+                'class': {'stringValue': choice.rankClass.name},
+                'gender': {'stringValue': choice.gender.name},
+                'updated_at': {'integerValue': choice.updatedAt.toString()},
+              },
+            },
+          },
+        ],
+      }),
+    );
+    if (response.statusCode != 200) {
+      throw FirestoreException(
+          'Push character failed: ${response.statusCode} ${response.body}');
+    }
+  }
+
+  /// Reads the user's character. Returns null if none was saved yet (404).
+  ///
+  /// Throws [FirestoreException] for a class or gender this app version does
+  /// not know. Returning null would let the caller overwrite it.
+  Future<CharacterChoice?> pullCharacter(String uid, String idToken) async {
+    final response = await _get(
+        Uri.parse('$_baseUrl/users/$uid/settings/character'),
+        headers: _headers(idToken));
+    if (response.statusCode == 404) return null;
+    if (response.statusCode != 200) {
+      throw FirestoreException(
+          'Pull character failed: ${response.statusCode} ${response.body}');
+    }
+    final body = json.decode(response.body) as Map<String, dynamic>;
+    final fields = body['fields'] as Map<String, dynamic>? ?? const {};
+    final rankClass = RankClass.values.asNameMap()[
+        _stringField(fields, 'class', maxLength: _maxTypeFieldLen)];
+    final gender = RankGender.values.asNameMap()[
+        _stringField(fields, 'gender', maxLength: _maxTypeFieldLen)];
+    if (rankClass == null || gender == null) {
+      throw FirestoreException('Pull character failed: unknown class or gender');
+    }
+    return CharacterChoice(
+      rankClass: rankClass,
+      gender: gender,
+      updatedAt: _intField(fields, 'updated_at'),
+    );
   }
 
   // --- Private helpers ---

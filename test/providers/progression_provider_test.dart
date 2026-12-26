@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:task_roulette/data/character_choice.dart';
 import 'package:task_roulette/data/database_helper.dart';
 import 'package:task_roulette/data/xp_config.dart';
 import 'package:task_roulette/models/task.dart';
@@ -105,10 +108,10 @@ void main() {
     });
   });
 
-  group('setRankClass', () {
+  group('setCharacter', () {
     // Baseline: changes class and updates rank title
     test('changes class and persists', () async {
-      await provider.setRankClass(RankClass.mage);
+      await provider.setCharacter(RankClass.mage, RankGender.male);
       expect(provider.rankClass, RankClass.mage);
       expect(provider.classChosen, isTrue);
       expect(provider.rankTitle, 'Initiate'); // Mage tier 0
@@ -119,16 +122,46 @@ void main() {
       final taskId = await createTask();
       await provider.awardXp(XpEventType.taskComplete, 20, taskId: taskId);
       final xpBefore = provider.totalXp;
-      await provider.setRankClass(RankClass.warrior);
+      await provider.setCharacter(RankClass.warrior, RankGender.male);
       expect(provider.totalXp, xpBefore);
       expect(provider.rankTitle, 'Apprentice'); // Warrior tier 0
+    });
+
+    test('reports a saved character, so that it can be synced', () async {
+      CharacterChoice? savedWhenReported;
+      final reported = Completer<void>();
+      provider.onCharacterSaved = () async {
+        savedWhenReported = await CharacterChoice.load();
+        reported.complete();
+      };
+
+      await provider.setCharacter(RankClass.mage, RankGender.female);
+      await reported.future;
+
+      expect(savedWhenReported!.rankClass, RankClass.mage);
+      expect(savedWhenReported!.gender, RankGender.female);
+    });
+
+    test('a new choice is dated after one from a device with a fast clock',
+        () async {
+      final future = DateTime.now().add(const Duration(days: 1));
+      await CharacterChoice(
+        rankClass: RankClass.mage,
+        gender: RankGender.male,
+        updatedAt: future.millisecondsSinceEpoch,
+      ).save();
+
+      await provider.setCharacter(RankClass.warrior, RankGender.male);
+
+      expect((await CharacterChoice.load())!.updatedAt,
+          greaterThan(future.millisecondsSinceEpoch));
     });
   });
 
   test('the character starts male, and a change survives a restart', () async {
     expect(provider.rankGender, RankGender.male);
 
-    await provider.setRankGender(RankGender.female);
+    await provider.setCharacter(RankClass.adventurer, RankGender.female);
     expect(provider.rankGender, RankGender.female);
 
     final restarted = ProgressionProvider();
