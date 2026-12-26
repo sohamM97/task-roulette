@@ -1006,8 +1006,8 @@ class SyncService {
     return 'Sync error — try again later';
   }
 
-  /// Inserts an XP event read from Firestore, if it is new here.
-  /// Returns true if a row was inserted.
+  /// Saves an XP event read from Firestore, unless a local change to it is
+  /// still queued. Returns true if a row was inserted or changed.
   Future<bool> _upsertRemoteXpEvent(Map<String, dynamic> xpEvent) {
     return _db.upsertXpEventFromRemote(
       syncId: xpEvent['sync_id'] as String,

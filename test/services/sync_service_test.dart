@@ -2088,6 +2088,47 @@ void main() {
       expect(fakeFs.pushedXpSyncIds, [syncId]);
     });
 
+    for (final (name, cycleCount) in [('delta', 0), ('full', 9)]) {
+      test('a $name pull before the push does not bring back undone XP',
+          () async {
+        // Bug: the cloud still had the event until the undo was pushed, so the
+        // pull inserted it again. A redo then found that row and left the
+        // removal queued, and the push removed XP the user had earned.
+        SharedPreferences.setMockInitialValues({
+          'sync_last_sync_at': cursorFrom(1),
+          'sync_pull_cycle_count': cycleCount,
+        });
+        final today = todayDateKey();
+        Future<int> award() => db.insertXpEvent(
+            eventType: 'todays_five_complete', xpAmount: 30, date: today);
+        await award();
+        final syncId = await onlyXpSyncId();
+        final cloudEvent = {
+          'sync_id': syncId,
+          'event_type': 'todays_five_complete',
+          'xp_amount': 30,
+          'task_sync_id': null,
+          'date': today,
+          'created_at': 1,
+        };
+        final fakeFs = _FakeFirestoreService();
+        final sync = SyncService(_FakeAuthProvider(), firestore: fakeFs);
+        await sync.push();
+        await db.deleteXpEventForDay('todays_five_complete', today);
+        fakeFs
+          ..xpSince = [cloudEvent]
+          ..allXpEvents = [cloudEvent];
+
+        await sync.pull();
+        expect(await db.getTotalXp(), 0);
+
+        await award();
+        await sync.push();
+        expect(fakeFs.calls, isNot(contains('deleteXpEvent:$syncId')));
+        expect(await db.getTotalXp(), 30);
+      });
+    }
+
     test('a delta pull does not download the whole xp_events collection',
         () async {
       // Bug: every 5-minute pull read every XP event, which eats the

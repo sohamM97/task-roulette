@@ -3921,7 +3921,10 @@ class DatabaseHelper {
 
   /// Upserts an XP event from Firestore (pull). Matches on sync_id.
   /// [taskSyncId] is resolved to the local task, so an undo on this device
-  /// can find XP another device awarded. Returns true if a row was inserted.
+  /// can find XP another device awarded.
+  ///
+  /// An event with a local add or removal still queued for the push is left
+  /// alone. Returns true if a row was inserted or changed.
   Future<bool> upsertXpEventFromRemote({
     required String syncId,
     required String eventType,
@@ -3931,24 +3934,50 @@ class DatabaseHelper {
     required int createdAt,
   }) async {
     final db = await database;
-    final existing = await db.query('xp_events',
-      where: 'sync_id = ?', whereArgs: [syncId]);
-    if (existing.isNotEmpty) return false;
-    int? taskId;
-    if (taskSyncId != null) {
-      final rows = await db.query('tasks',
-          columns: ['id'], where: 'sync_id = ?', whereArgs: [taskSyncId]);
-      if (rows.isNotEmpty) taskId = rows.first['id'] as int;
-    }
-    await db.insert('xp_events', {
-      'event_type': eventType,
-      'xp_amount': xpAmount,
-      'task_id': taskId,
-      'date': date,
-      'created_at': createdAt,
-      'sync_id': syncId,
+    return db.transaction((txn) async {
+      // Bug fix: an undo not pushed yet used to come back here, because the
+      // cloud still had the event. The queued change wins until it is pushed.
+      final queued = await txn.query('sync_queue',
+          columns: ['id'],
+          where: "entity_type = 'xp_event' AND key1 = ?",
+          whereArgs: [syncId],
+          limit: 1);
+      if (queued.isNotEmpty) return false;
+
+      final existing = await txn.query('xp_events',
+          columns: ['xp_amount', 'created_at'],
+          where: 'sync_id = ?',
+          whereArgs: [syncId]);
+      if (existing.isNotEmpty) {
+        // Bug fix: an existing event used to be left as it was. Completing a
+        // task again on the same day reuses the sync id but can earn a
+        // different amount, so XP totals differed between devices.
+        final row = existing.first;
+        if (row['xp_amount'] == xpAmount && row['created_at'] == createdAt) {
+          return false;
+        }
+        await txn.update(
+            'xp_events', {'xp_amount': xpAmount, 'created_at': createdAt},
+            where: 'sync_id = ?', whereArgs: [syncId]);
+        return true;
+      }
+
+      int? taskId;
+      if (taskSyncId != null) {
+        final rows = await txn.query('tasks',
+            columns: ['id'], where: 'sync_id = ?', whereArgs: [taskSyncId]);
+        if (rows.isNotEmpty) taskId = rows.first['id'] as int;
+      }
+      await txn.insert('xp_events', {
+        'event_type': eventType,
+        'xp_amount': xpAmount,
+        'task_id': taskId,
+        'date': date,
+        'created_at': createdAt,
+        'sync_id': syncId,
+      });
+      return true;
     });
-    return true;
   }
 
   /// Deletes all XP events (used by replaceLocalWithCloud).

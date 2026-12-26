@@ -341,6 +341,44 @@ void main() {
       final total = await db.getTotalXp();
       expect(total, 20); // Not 40
     });
+
+    test('takes the new amount of an event redone on another device', () async {
+      // Bug: an event that already existed here was never updated, so the two
+      // devices kept different XP totals.
+      Future<bool> pullAmount(int xpAmount, int createdAt) =>
+          db.upsertXpEventFromRemote(
+            syncId: 'redone',
+            eventType: XpEventType.taskComplete,
+            xpAmount: xpAmount,
+            date: '2026-04-01',
+            createdAt: createdAt,
+          );
+      await pullAmount(15, 1000);
+
+      expect(await pullAmount(20, 2000), isTrue);
+
+      expect(await db.getTotalXp(), 20);
+      expect(await pullAmount(20, 2000), isFalse, reason: 'nothing changed');
+    });
+
+    test('keeps a local event whose push is still queued', () async {
+      await db.insertXpEvent(
+          eventType: XpEventType.todaysFiveComplete,
+          xpAmount: 30,
+          date: '2026-04-01');
+      final syncId = (await db.getAllXpEventSyncIds()).single;
+
+      final changed = await db.upsertXpEventFromRemote(
+        syncId: syncId,
+        eventType: XpEventType.todaysFiveComplete,
+        xpAmount: 5,
+        date: '2026-04-01',
+        createdAt: 1000,
+      );
+
+      expect(changed, isFalse);
+      expect(await db.getTotalXp(), 30);
+    });
   });
 
   group('getXpEventBySyncId', () {
