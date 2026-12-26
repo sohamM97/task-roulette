@@ -92,7 +92,8 @@ Future<DoneOutcome?> markTaskDoneToday(
     await provider.markWorkedOnAndNavigateBack(task.id!, alsoStart: !wasStarted);
   } else {
     await provider.markWorkedOn(task.id!);
-    if (!wasStarted) await provider.startTask(task.id!);
+    // The automatic start earns no XP; "Done today" earns the worked-on XP.
+    if (!wasStarted) await provider.startTask(task.id!, awardXp: false);
   }
   if (removeDeadline) {
     await provider.updateTaskDeadline(task.id!, null);
@@ -103,7 +104,7 @@ Future<DoneOutcome?> markTaskDoneToday(
     choice: DoneChoice.today,
     undo: () async {
       await provider.unmarkWorkedOn(task.id!, restoreTo: previousLastWorkedAt);
-      if (!wasStarted) await provider.unstartTask(task.id!);
+      if (!wasStarted) await provider.unstartTask(task.id!, revokeStartXp: false);
       if (removeDeadline) {
         await provider.updateTaskDeadline(
           task.id!,

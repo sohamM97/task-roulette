@@ -1,6 +1,8 @@
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import '../data/database_helper.dart';
+import '../data/todays_five_pin_helper.dart' show maxPins;
+import '../data/xp_config.dart';
 import '../models/task.dart';
 import '../models/task_relationship.dart';
 import '../models/task_schedule.dart';
@@ -19,6 +21,10 @@ class TaskProvider extends ChangeNotifier {
   /// Callback invoked after every local mutation, used by SyncService
   /// to schedule a debounced push.
   void Function()? onMutation;
+
+  /// Callback invoked after XP is awarded or revoked, so the rank shown on the
+  /// Stats tab can reload. Wired to ProgressionProvider in main.dart.
+  void Function()? onXpChanged;
 
   List<Task> _tasks = [];
   List<Task> get tasks => _tasks;
@@ -308,6 +314,7 @@ class TaskProvider extends ChangeNotifier {
         : _tasks.firstWhere((t) => t.id == taskId,
             orElse: () => throw StateError('Task $taskId not found in current list'));
     final removedDeps = await _db.completeTask(taskId);
+    await _awardXp(XpEventType.taskComplete, XpAmounts.taskComplete, taskId);
     onMutation?.call();
     // CR-fix M-46: navigateBack() refreshes only when _parentStack is non-empty
     // (returns false otherwise). On the empty-stack branch the DB mutation +
@@ -354,6 +361,7 @@ class TaskProvider extends ChangeNotifier {
   /// Returns removed dependency links for undo support.
   Future<List<({int taskId, int dependsOnId})>> completeTaskOnly(int taskId) async {
     final removedDeps = await _db.completeTask(taskId);
+    await _awardXp(XpEventType.taskComplete, XpAmounts.taskComplete, taskId);
     await _refreshAfterMutation();
     return removedDeps;
   }
@@ -364,6 +372,9 @@ class TaskProvider extends ChangeNotifier {
     List<({int taskId, int dependsOnId})> restoredDeps = const [],
   }) async {
     await _db.uncompleteTask(taskId, restoredDeps: restoredDeps);
+    // A task completes once, so its completion XP goes whichever day it was
+    // earned — otherwise restoring and re-completing would count twice.
+    await _revokeXp(XpEventType.taskComplete, taskId, anyDay: true);
     await _refreshAfterMutation();
   }
 
@@ -601,7 +612,9 @@ class TaskProvider extends ChangeNotifier {
   }
 
   /// Marks a task as started (in progress).
-  Future<void> startTask(int taskId) async {
+  /// [awardXp] controls whether start XP is awarded. "Done today" passes
+  /// false for its automatic start, which earns only the worked-on XP.
+  Future<void> startTask(int taskId, {bool awardXp = true}) async {
     await _db.startTask(taskId);
     // Update _currentParent in place so the leaf detail view reflects the change
     // immediately without needing to navigate away and back.
@@ -610,11 +623,21 @@ class TaskProvider extends ChangeNotifier {
         startedAt: () => DateTime.now().millisecondsSinceEpoch,
       );
     }
+    if (awardXp) {
+      await _awardXp(XpEventType.taskStarted, XpAmounts.taskStarted, taskId);
+    }
     await _refreshAfterMutation();
   }
 
   /// Un-starts a task (removes in-progress state).
-  Future<void> unstartTask(int taskId) async {
+  Future<void> unstartTask(int taskId, {bool revokeStartXp = true}) async {
+    if (revokeStartXp) {
+      final startedAt = (await _db.getTaskById(taskId))?.startedAt;
+      if (startedAt != null) {
+        final deleted = await _db.deleteStartXpForTask(taskId, startedAt);
+        if (deleted > 0) onXpChanged?.call();
+      }
+    }
     await _db.unstartTask(taskId);
     if (_currentParent?.id == taskId) {
       _currentParent = _currentParent!.copyWith(startedAt: () => null);
@@ -832,8 +855,71 @@ class TaskProvider extends ChangeNotifier {
     return _db.getInheritedDeadline(taskId);
   }
 
+  /// Awards today's [eventType] XP for [taskId]: [base] plus the Today's 5
+  /// bonus if the task is in today's Today's 5, plus the priority bonus for a
+  /// priority-1 task. Every screen starts, works on and completes tasks
+  /// through this provider, so they all earn the same XP.
+  Future<void> _awardXp(String eventType, int base, int taskId) async {
+    final task = await _db.getTaskById(taskId);
+    final today = todayDateKey();
+    final todaysFive = await _db.getTodaysFiveTaskAndPinIds(today);
+    await _db.insertXpEvent(
+      eventType: eventType,
+      xpAmount: XpAmounts.forTaskAction(base,
+          isInTodaysFive: todaysFive.taskIds.contains(taskId),
+          isHighPriority: task?.priority == 1),
+      taskId: taskId,
+      date: today,
+    );
+    await _updateAllCompleteBonus(taskId);
+    onXpChanged?.call();
+  }
+
+  /// Awards the "all Today's 5 complete" bonus if every task in a full
+  /// Today's 5 is done, or takes it back if one is not. Call after [taskId]
+  /// is marked done or undone. A task outside today's Today's 5 changes
+  /// nothing. Returns true if the bonus was taken back.
+  //
+  // Bug fix: only the Today tab updated the bonus. Before, finishing the fifth
+  // task from All Tasks earned no bonus, and undoing a task from All Tasks
+  // left the 30 XP in place. After, every tab gives the same result.
+  Future<bool> _updateAllCompleteBonus(int taskId) async {
+    final today = todayDateKey();
+    final todaysFive = await _db.getTodaysFiveTaskAndPinIds(today);
+    if (!todaysFive.taskIds.contains(taskId)) return false;
+
+    var allDone = todaysFive.taskIds.length >= maxPins;
+    for (final id in todaysFive.taskIds) {
+      if (!allDone) break;
+      final task = await _db.getTaskById(id);
+      allDone = task != null && (task.isCompleted || task.isWorkedOnToday);
+    }
+    if (allDone) {
+      await _db.insertXpEvent(
+        eventType: XpEventType.todaysFiveComplete,
+        xpAmount: XpAmounts.allTodaysFiveComplete,
+        date: today,
+      );
+      return false;
+    }
+    final deleted =
+        await _db.deleteXpEventForDay(XpEventType.todaysFiveComplete, today);
+    return deleted > 0;
+  }
+
+  /// Takes back [eventType] XP for [taskId]: only today's event, or the event
+  /// from any day when [anyDay] is true.
+  Future<void> _revokeXp(String eventType, int taskId,
+      {bool anyDay = false}) async {
+    final deleted = await _db.deleteXpEventsForTask(
+        taskId, eventType, anyDay ? null : todayDateKey());
+    final bonusRevoked = await _updateAllCompleteBonus(taskId);
+    if (deleted > 0 || bonusRevoked) onXpChanged?.call();
+  }
+
   Future<void> markWorkedOn(int taskId) async {
     await _db.markWorkedOn(taskId);
+    await _awardXp(XpEventType.workedOn, XpAmounts.workedOn, taskId);
     if (_currentParent?.id == taskId) {
       _currentParent = _currentParent!.copyWith(
         lastWorkedAt: () => DateTime.now().millisecondsSinceEpoch,
@@ -843,10 +929,12 @@ class TaskProvider extends ChangeNotifier {
   }
 
   /// Marks a task as worked on, optionally starts it, and navigates back.
-  /// Single DB refresh instead of 2-3 separate ones.
+  /// Single DB refresh instead of 2-3 separate ones. The start that comes
+  /// with "Done today" earns no XP of its own.
   Future<void> markWorkedOnAndNavigateBack(int taskId, {bool alsoStart = false}) async {
     await _db.markWorkedOn(taskId);
     if (alsoStart) await _db.startTask(taskId);
+    await _awardXp(XpEventType.workedOn, XpAmounts.workedOn, taskId);
     onMutation?.call();
     // CR-fix M-46: refresh on the empty-stack branch too (see completeTask).
     if (!await navigateBack()) await _refreshCurrentList();
@@ -854,6 +942,7 @@ class TaskProvider extends ChangeNotifier {
 
   Future<void> unmarkWorkedOn(int taskId, {int? restoreTo}) async {
     await _db.unmarkWorkedOn(taskId, restoreTo: restoreTo);
+    await _revokeXp(XpEventType.workedOn, taskId);
     if (_currentParent?.id == taskId) {
       _currentParent = _currentParent!.copyWith(lastWorkedAt: () => restoreTo);
     }

@@ -272,6 +272,64 @@ class _FakeFirestoreService extends FirestoreService {
   Future<List<Map<String, dynamic>>> pullSchedulesSince(
       String uid, String idToken, int lastSyncAt) async => schedulesSince;
 
+  /// What [pullAllXpEvents] reads from "the cloud".
+  List<Map<String, dynamic>> allXpEvents = const [];
+
+  /// Number of times [pullAllXpEvents] was called.
+  int xpFullPulls = 0;
+
+  /// The `sinceDate` of every [pullAllXpEvents] call, in call order.
+  final List<String?> xpFullPullSinceDates = [];
+
+  /// XP events the delta pull should return (defaults to none).
+  List<Map<String, dynamic>> xpSince = const [];
+
+  /// The `lastSyncAt` of every [pullXpEventsSince] call, in call order.
+  final List<int> xpDeltaCursors = [];
+
+  /// Runs while an XP pull is waiting for the cloud's reply.
+  Future<void> Function()? duringXpPull;
+
+  /// Whether `xp_events` tombstones were cleaned up before an XP delta pull.
+  bool xpCleanedBeforeDelta = false;
+
+  @override
+  Future<List<Map<String, dynamic>>> pullXpEventsSince(
+      String uid, String idToken, int lastSyncAt) async {
+    xpDeltaCursors.add(lastSyncAt);
+    await duringXpPull?.call();
+    if (cleanedCollections.contains('xp_events')) xpCleanedBeforeDelta = true;
+    return xpSince;
+  }
+
+  /// Sync ids of every XP event passed to [pushXpEvents].
+  final List<String> pushedXpSyncIds = [];
+
+  @override
+  Future<List<Map<String, dynamic>>> pullAllXpEvents(
+      String uid, String idToken, {String? sinceDate}) async {
+    xpFullPulls++;
+    xpFullPullSinceDates.add(sinceDate);
+    await duringXpPull?.call();
+    return allXpEvents
+        .where((e) => sinceDate == null ||
+            (e['date'] as String).compareTo(sinceDate) >= 0)
+        .toList();
+  }
+
+  @override
+  Future<void> pushXpEvents(String uid, String idToken,
+      List<Map<String, dynamic>> xpEvents) async {
+    _record('pushXpEvents', [xpEvents.length.toString()]);
+    pushedXpSyncIds.addAll(xpEvents.map((e) => e['sync_id'] as String));
+  }
+
+  @override
+  Future<void> deleteXpEvent(
+      String uid, String idToken, String xpEventSyncId) async {
+    _record('deleteXpEvent', [xpEventSyncId]);
+  }
+
   @override
   Future<({List<Map<String, dynamic>> entries, List<String> suppressedSyncIds, int updatedAt})?>
       pullTodaysFive(String uid, String idToken, String date) async {
@@ -1605,7 +1663,7 @@ void main() {
           [(taskSyncId: 'a', dependsOnSyncId: 'b')]);
     });
 
-    test('a full pull cleans up tombstones in all four collections, and a '
+    test('a full pull cleans up tombstones in all five collections, and a '
         'cleanup failure does not fail the pull', () async {
       SharedPreferences.setMockInitialValues({});
       final auth = _FakeAuthProvider();
@@ -1617,7 +1675,7 @@ void main() {
       await Future.delayed(Duration.zero);
 
       expect(fakeFs.cleanedCollections,
-          ['tasks', 'relationships', 'dependencies', 'schedules']);
+          ['tasks', 'relationships', 'dependencies', 'schedules', 'xp_events']);
       expect(auth.syncStatus, SyncStatus.synced);
     });
   });
@@ -1928,6 +1986,464 @@ void main() {
         SyncStatus.idle, // bulk op
         SyncStatus.idle, // push
       ]);
+    });
+  });
+
+  // The xp_events sync was written before the July sync fixes (delta pulls,
+  // tombstones, pending-add guards). Each test below pins one bug it had.
+  group('xp_events sync', () {
+    Future<String> onlyXpSyncId() async =>
+        (await db.getAllXpEventSyncIds()).single;
+
+    /// Preference of a device that has downloaded all XP history before.
+    const xpLoaded = {'sync_xp_history_loaded_for': 'test-uid'};
+
+    /// Sync cursor of a device that last pulled [daysAgo] days ago.
+    int cursorFrom(int daysAgo) => DateTime.now()
+        .subtract(Duration(days: daysAgo))
+        .millisecondsSinceEpoch;
+
+    test('revoking XP pushes a tombstone so other devices drop it', () async {
+      // Bug: revoking deleted the row locally but queued nothing, so the cloud
+      // copy lived on and the next pull brought the XP back.
+      SharedPreferences.setMockInitialValues({});
+      final taskId = await db.insertTask(Task(name: 'T', syncId: 't1'));
+      await db.insertXpEvent(
+          eventType: 'worked_on', xpAmount: 10, taskId: taskId, date: '2026-10-07');
+      final syncId = await onlyXpSyncId();
+      final fakeFs = _FakeFirestoreService();
+      final sync = SyncService(_FakeAuthProvider(), firestore: fakeFs);
+      await sync.push();
+
+      await db.deleteXpEventsForTask(taskId, 'worked_on', '2026-10-07');
+      await sync.push();
+
+      expect(fakeFs.calls, contains('deleteXpEvent:$syncId'));
+    });
+
+    test('a push sends only XP events not yet pushed', () async {
+      // Bug: every push re-sent the whole xp_events table, one Firestore
+      // write per event per push.
+      SharedPreferences.setMockInitialValues({});
+      await db.insertXpEvent(
+          eventType: 'todays_five_complete', xpAmount: 5, date: '2026-10-06');
+      final fakeFs = _FakeFirestoreService();
+      final sync = SyncService(_FakeAuthProvider(), firestore: fakeFs);
+
+      await sync.push();
+      expect(fakeFs.pushedXpSyncIds, hasLength(1));
+
+      await sync.push();
+      expect(fakeFs.pushedXpSyncIds, hasLength(1));
+    });
+
+    test('a pull before the push keeps a freshly earned XP event', () async {
+      // Bug: the pull deleted every local event missing from the cloud, and
+      // nothing marked a new event as pending, so XP earned in the 5 s before
+      // the debounced push was wiped.
+      SharedPreferences.setMockInitialValues({'sync_last_sync_at': 1000});
+      await db.insertXpEvent(
+          eventType: 'todays_five_complete', xpAmount: 5, date: '2026-10-06');
+      final sync = SyncService(_FakeAuthProvider(),
+          firestore: _FakeFirestoreService());
+
+      await sync.pull();
+
+      expect(await db.getTotalXp(), 5);
+    });
+
+    test('a delta pull removes a local XP event tombstoned in the cloud',
+        () async {
+      SharedPreferences.setMockInitialValues(
+          {...xpLoaded, 'sync_last_sync_at': cursorFrom(1)});
+      await db.upsertXpEventFromRemote(
+        syncId: 'gone',
+        eventType: 'todays_five_complete',
+        xpAmount: 5,
+        date: '2026-10-06',
+        createdAt: 1,
+      );
+      final fakeFs = _FakeFirestoreService()
+        ..xpSince = [
+          {'sync_id': 'gone', 'deleted': true},
+        ];
+      final sync = SyncService(_FakeAuthProvider(), firestore: fakeFs);
+
+      await sync.pull();
+
+      expect(await db.getTotalXp(), 0);
+    });
+
+    test('undo then redo before a push leaves the event live in the cloud',
+        () async {
+      // Undo and redo reuse one sync id. The queue must end with the add, or
+      // the push would tombstone XP the user still has.
+      SharedPreferences.setMockInitialValues({});
+      final taskId = await db.insertTask(Task(name: 'T', syncId: 't1'));
+      await db.insertXpEvent(
+          eventType: 'worked_on', xpAmount: 10, taskId: taskId, date: '2026-10-07');
+      await db.deleteXpEventsForTask(taskId, 'worked_on', '2026-10-07');
+      await db.insertXpEvent(
+          eventType: 'worked_on', xpAmount: 10, taskId: taskId, date: '2026-10-07');
+      final syncId = await onlyXpSyncId();
+      final fakeFs = _FakeFirestoreService();
+      final sync = SyncService(_FakeAuthProvider(), firestore: fakeFs);
+
+      await sync.push();
+
+      expect(fakeFs.calls.where((c) => c.contains('XpEvent')),
+          ['pushXpEvents:1']);
+      expect(fakeFs.pushedXpSyncIds, [syncId]);
+    });
+
+    for (final (name, cycleCount) in [('delta', 0), ('full', 9)]) {
+      test('a $name pull before the push does not bring back undone XP',
+          () async {
+        // Bug: the cloud still had the event until the undo was pushed, so the
+        // pull inserted it again. A redo then found that row and left the
+        // removal queued, and the push removed XP the user had earned.
+        SharedPreferences.setMockInitialValues({
+          ...xpLoaded, 'sync_last_sync_at': cursorFrom(1),
+          'sync_pull_cycle_count': cycleCount,
+        });
+        final today = todayDateKey();
+        Future<int> award() => db.insertXpEvent(
+            eventType: 'todays_five_complete', xpAmount: 30, date: today);
+        await award();
+        final syncId = await onlyXpSyncId();
+        final cloudEvent = {
+          'sync_id': syncId,
+          'event_type': 'todays_five_complete',
+          'xp_amount': 30,
+          'task_sync_id': null,
+          'date': today,
+          'created_at': 1,
+        };
+        final fakeFs = _FakeFirestoreService();
+        final sync = SyncService(_FakeAuthProvider(), firestore: fakeFs);
+        await sync.push();
+        await db.deleteXpEventForDay('todays_five_complete', today);
+        fakeFs
+          ..xpSince = [cloudEvent]
+          ..allXpEvents = [cloudEvent];
+
+        await sync.pull();
+        expect(await db.getTotalXp(), 0);
+
+        await award();
+        await sync.push();
+        expect(fakeFs.calls, isNot(contains('deleteXpEvent:$syncId')));
+        expect(await db.getTotalXp(), 30);
+      });
+    }
+
+    test('XP earned while a full pull waits for the cloud is kept and pushed',
+        () async {
+      // Bug: the list of queued XP was read before the request, so the pull
+      // took the new event for one deleted in the cloud and removed it.
+      SharedPreferences.setMockInitialValues({});
+      final fakeFs = _FakeFirestoreService();
+      fakeFs.duringXpPull = () => db.insertXpEvent(
+          eventType: 'todays_five_complete',
+          xpAmount: 30,
+          date: todayDateKey());
+      final sync = SyncService(_FakeAuthProvider(), firestore: fakeFs);
+
+      await sync.pull();
+      expect(await db.getTotalXp(), 30);
+
+      await sync.push();
+      expect(fakeFs.pushedXpSyncIds, hasLength(1));
+    });
+
+    test('XP earned again while a delta pull waits for its removal is kept',
+        () async {
+      SharedPreferences.setMockInitialValues(
+          {...xpLoaded, 'sync_last_sync_at': cursorFrom(1)});
+      Future<int> award() => db.insertXpEvent(
+          eventType: 'todays_five_complete',
+          xpAmount: 30,
+          date: todayDateKey());
+      await award();
+      final syncId = await onlyXpSyncId();
+      final fakeFs = _FakeFirestoreService();
+      final sync = SyncService(_FakeAuthProvider(), firestore: fakeFs);
+      await db.deleteXpEventForDay('todays_five_complete', todayDateKey());
+      await sync.push();
+      fakeFs
+        ..xpSince = [
+          {'sync_id': syncId, 'deleted': true},
+        ]
+        ..duringXpPull = award;
+
+      await sync.pull();
+
+      expect(await db.getTotalXp(), 30);
+    });
+
+    test('a delta pull does not download the whole xp_events collection',
+        () async {
+      // Bug: every 5-minute pull read every XP event, which eats the
+      // Firestore free-tier read quota that delta pulls exist to protect.
+      SharedPreferences.setMockInitialValues(
+          {...xpLoaded, 'sync_last_sync_at': cursorFrom(1)});
+      final fakeFs = _FakeFirestoreService();
+      final sync = SyncService(_FakeAuthProvider(), firestore: fakeFs);
+
+      await sync.pull();
+
+      expect(fakeFs.xpFullPulls, 0);
+    });
+
+    test('a full pull removes a local XP event tombstoned in the cloud',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      await db.upsertXpEventFromRemote(
+        syncId: 'gone',
+        eventType: 'todays_five_complete',
+        xpAmount: 5,
+        date: '2026-10-06',
+        createdAt: 1,
+      );
+      final fakeFs = _FakeFirestoreService()
+        ..allXpEvents = [
+          {
+            'sync_id': 'gone',
+            'event_type': 'todays_five_complete',
+            'xp_amount': 5,
+            'task_sync_id': null,
+            'date': '2026-10-06',
+            'created_at': 1,
+            'deleted': true,
+          },
+        ];
+      final sync = SyncService(_FakeAuthProvider(), firestore: fakeFs);
+
+      await sync.pull();
+
+      expect(await db.getTotalXp(), 0);
+    });
+
+    test('replaceLocalWithCloud drops local XP events that are not in the cloud',
+        () async {
+      // Bug: deleteAllLocalData skipped xp_events, so "replace local with
+      // cloud" kept local XP and the next push merged it into the cloud.
+      SharedPreferences.setMockInitialValues({});
+      await db.insertXpEvent(
+          eventType: 'todays_five_complete', xpAmount: 5, date: '2026-10-06');
+      final sync = SyncService(_FakeAuthProvider(),
+          firestore: _FakeFirestoreService());
+
+      await sync.replaceLocalWithCloud();
+
+      expect(await db.getTotalXp(), 0);
+    });
+
+    /// Date key [daysAgo] days before today, formatted like todayDateKey().
+    String dayKey(int daysAgo) {
+      final d = DateTime.now().subtract(Duration(days: daysAgo));
+      return '${d.year}-${d.month.toString().padLeft(2, '0')}-'
+          '${d.day.toString().padLeft(2, '0')}';
+    }
+
+    /// Saves a live local XP event dated 60 days ago, outside the 30 days a
+    /// forced full pull reads.
+    Future<void> insertOldXpEvent() => db.upsertXpEventFromRemote(
+          syncId: 'old',
+          eventType: 'worked_on',
+          xpAmount: 10,
+          date: dayKey(60),
+          createdAt: 1,
+        );
+
+    test('a forced full pull applies the removal of XP older than 30 days',
+        () async {
+      // Bug: a forced full pull skipped the XP delta query but still moved the
+      // cursor on, so this tombstone was never read and the XP stayed.
+      final cursor = cursorFrom(1);
+      SharedPreferences.setMockInitialValues({
+        ...xpLoaded, 'sync_last_sync_at': cursor,
+        'sync_pull_cycle_count': 9,
+      });
+      await insertOldXpEvent();
+      final fakeFs = _FakeFirestoreService()
+        ..xpSince = [
+          {'sync_id': 'old', 'deleted': true},
+        ];
+
+      await SyncService(_FakeAuthProvider(), firestore: fakeFs).pull();
+
+      expect(fakeFs.xpDeltaCursors, [cursor]);
+      expect(await db.getTotalXp(), 0);
+    });
+
+    test('a forced full pull reads XP removals before cleaning them up',
+        () async {
+      SharedPreferences.setMockInitialValues({
+        ...xpLoaded, 'sync_last_sync_at': cursorFrom(1),
+        'sync_pull_cycle_count': 9,
+      });
+      final fakeFs = _FakeFirestoreService();
+
+      await SyncService(_FakeAuthProvider(), firestore: fakeFs).pull();
+
+      expect(fakeFs.xpDeltaCursors, hasLength(1));
+      expect(fakeFs.xpCleanedBeforeDelta, isFalse);
+      expect(fakeFs.cleanedCollections, contains('xp_events'));
+    });
+
+    test('a device away for over 7 days compares its XP with all of the cloud',
+        () async {
+      // Another device may have cleaned up the tombstone by now, so only the
+      // event's absence from the cloud shows that it was removed.
+      SharedPreferences.setMockInitialValues({
+        ...xpLoaded, 'sync_last_sync_at': cursorFrom(8),
+        'sync_pull_cycle_count': 0,
+      });
+      await insertOldXpEvent();
+      final fakeFs = _FakeFirestoreService();
+
+      await SyncService(_FakeAuthProvider(), firestore: fakeFs).pull();
+
+      expect(fakeFs.xpFullPullSinceDates, [null]);
+      expect(await db.getTotalXp(), 0);
+    });
+
+    // Each full pull re-read every XP event ever saved. That list only grows,
+    // and full pulls run every ~50 minutes per open device, so the reads
+    // would pass Firestore's free 50K/day after about a year.
+    test('a periodic full pull reads only the last 30 days of XP', () async {
+      SharedPreferences.setMockInitialValues({
+        ...xpLoaded, 'sync_last_sync_at': cursorFrom(1),
+        'sync_pull_cycle_count': 9,
+      });
+      final fakeFs = _FakeFirestoreService();
+
+      await SyncService(_FakeAuthProvider(), firestore: fakeFs).pull();
+
+      expect(fakeFs.xpFullPullSinceDates, [dayKey(30)]);
+    });
+
+    test('a periodic full pull keeps local XP older than 30 days', () async {
+      // The window's full pull does not see older events, so it must not
+      // read their absence as a deletion.
+      SharedPreferences.setMockInitialValues({
+        ...xpLoaded, 'sync_last_sync_at': cursorFrom(1),
+        'sync_pull_cycle_count': 9,
+      });
+      await insertOldXpEvent();
+      final fakeFs = _FakeFirestoreService()
+        ..allXpEvents = [
+          {
+            'sync_id': 'old',
+            'event_type': 'worked_on',
+            'xp_amount': 10,
+            'task_sync_id': null,
+            'date': dayKey(60),
+            'created_at': 1,
+          },
+        ];
+
+      await SyncService(_FakeAuthProvider(), firestore: fakeFs).pull();
+
+      expect(await db.getTotalXp(), 10);
+    });
+
+    test('the pull after "Merge both" downloads all XP history once', () async {
+      // Bug: the merge sets the sync cursor without downloading any XP, so the
+      // pull after it read only the last 30 days and older XP stayed missing.
+      SharedPreferences.setMockInitialValues({});
+      final fakeFs = _FakeFirestoreService()
+        ..allXpEvents = [
+          {
+            'sync_id': 'old',
+            'event_type': 'worked_on',
+            'xp_amount': 10,
+            'task_sync_id': null,
+            'date': dayKey(60),
+            'created_at': 1,
+          },
+        ];
+      final sync = SyncService(_FakeAuthProvider(), firestore: fakeFs);
+      await sync.initialMigration();
+
+      await sync.pull(fullPullOnOpen: true);
+      expect(await db.getTotalXp(), 10);
+
+      await sync.pull();
+      expect(fakeFs.xpFullPullSinceDates, [null]);
+    });
+
+    test('a device that synced before it had XP downloads all XP history',
+        () async {
+      // The cursor comes from an app version without XP.
+      SharedPreferences.setMockInitialValues({
+        'sync_last_sync_at': cursorFrom(2),
+        'sync_pull_cycle_count': 0,
+      });
+      final fakeFs = _FakeFirestoreService();
+
+      await SyncService(_FakeAuthProvider(), firestore: fakeFs).pull();
+
+      expect(fakeFs.xpFullPullSinceDates, [null]);
+    });
+
+    test('a failed pull does not count as downloading the XP history',
+        () async {
+      SharedPreferences.setMockInitialValues(
+          {'sync_last_sync_at': cursorFrom(2)});
+      final fakeFs = _FakeFirestoreService()
+        ..duringXpPull = () async => throw FirestoreException('offline');
+      final sync = SyncService(_FakeAuthProvider(), firestore: fakeFs);
+      await sync.pull();
+      fakeFs.duringXpPull = null;
+
+      await sync.pull();
+
+      expect(fakeFs.xpFullPullSinceDates, [null, null]);
+    });
+
+    test('the first sync on a device downloads all XP history', () async {
+      SharedPreferences.setMockInitialValues({});
+      final fakeFs = _FakeFirestoreService();
+
+      await SyncService(_FakeAuthProvider(), firestore: fakeFs).pull();
+
+      expect(fakeFs.xpFullPullSinceDates, [null]);
+    });
+
+    test('replaceLocalWithCloud downloads all XP history', () async {
+      SharedPreferences.setMockInitialValues({});
+      final fakeFs = _FakeFirestoreService();
+
+      await SyncService(_FakeAuthProvider(), firestore: fakeFs)
+          .replaceLocalWithCloud();
+
+      expect(fakeFs.xpFullPullSinceDates, [null]);
+    });
+
+    test('an XP event pulled from the cloud links to the local task', () async {
+      // Bug: pulled events always stored task_id = null, so undoing on this
+      // device could not find XP that another device had awarded.
+      SharedPreferences.setMockInitialValues({});
+      final taskId = await _syncedTask(db, 't1');
+      final fakeFs = _FakeFirestoreService()
+        ..remoteTasks = [Task(name: 'T-t1', syncId: 't1')]
+        ..allXpEvents = [
+          {
+            'sync_id': 'remote-xp',
+            'event_type': 'worked_on',
+            'xp_amount': 10,
+            'task_sync_id': 't1',
+            'date': '2026-10-07',
+            'created_at': 1,
+          },
+        ];
+      final sync = SyncService(_FakeAuthProvider(), firestore: fakeFs);
+
+      await sync.pull();
+
+      expect(await db.deleteXpEventsForTask(taskId, 'worked_on', '2026-10-07'), 1);
     });
   });
 }

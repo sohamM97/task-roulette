@@ -7,9 +7,11 @@ import 'data/database_helper.dart';
 import 'platform/platform_utils.dart'
     if (dart.library.io) 'platform/platform_utils_native.dart' as platform;
 import 'providers/auth_provider.dart';
+import 'providers/progression_provider.dart';
 import 'providers/task_provider.dart';
 import 'providers/theme_provider.dart';
 import 'screens/starred_screen.dart';
+import 'screens/stats_screen.dart';
 import 'screens/task_list_screen.dart';
 import 'screens/todays_five_screen.dart';
 // import 'services/notification_service.dart'; // Disabled — see notification_service.dart header.
@@ -57,6 +59,7 @@ class TaskRouletteApp extends StatelessWidget {
         ChangeNotifierProvider(create: (_) => TaskProvider()),
         ChangeNotifierProvider(create: (_) => ThemeProvider()),
         ChangeNotifierProvider(create: (_) => AuthProvider()),
+        ChangeNotifierProvider(create: (_) => ProgressionProvider()),
         ProxyProvider<AuthProvider, SyncService>(
           update: (_, auth, previous) => previous ?? SyncService(auth),
           dispose: (_, sync) => sync.dispose(),
@@ -91,12 +94,14 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   static const _tabStarred = 0;
   static const _tabToday = 1;
   static const _tabAllTasks = 2;
+  static const _tabStats = 3;
   static const _defaultTab = _tabStarred;
 
   int _currentIndex = _defaultTab;
   final _todaysFiveKey = GlobalKey<TodaysFiveScreenState>();
   final _starredKey = GlobalKey<StarredScreenState>();
   final _taskListKey = GlobalKey<TaskListScreenState>();
+  final _statsKey = GlobalKey<StatsScreenState>();
   final _pageController = PageController(initialPage: _defaultTab);
 
   late final TaskProvider _taskProvider;
@@ -176,17 +181,27 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     final authProvider = context.read<AuthProvider>();
     final syncService = context.read<SyncService>();
     final taskProvider = context.read<TaskProvider>();
+    final progressionProvider = context.read<ProgressionProvider>();
 
     // Load root tasks early so TaskListScreen doesn't need to call it
     // in initState (which would race with navigateToTask from Today's 5).
     taskProvider.loadRootTasks();
 
+    // Initialize progression system (class choice and XP totals)
+    progressionProvider.init();
+
     // Wire up mutation callback so sync triggers on local changes
     taskProvider.onMutation = () => syncService.schedulePush();
 
+    // TaskProvider awards and revokes task XP; reload the rank when it does.
+    taskProvider.onXpChanged = () => progressionProvider.refresh();
+
     // Wire up data-changed callback so UI refreshes on remote changes
     syncService.onDataChanged = () {
-      if (mounted) taskProvider.refreshCurrentView();
+      if (!mounted) return;
+      taskProvider.refreshCurrentView();
+      // A pull may have brought XP earned or revoked on another device.
+      progressionProvider.refresh();
     };
 
     try {
@@ -219,47 +234,66 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: PageView(
-        controller: _pageController,
-        physics: const _LessAggressivePagePhysics(),
-        onPageChanged: (index) {
-          if (index == _tabToday) {
-            _todaysFiveKey.currentState?.refreshSnapshots();
-          } else if (index == _tabAllTasks) {
-            _taskListKey.currentState?.loadTodaysFiveIds();
+      body: NotificationListener<ScrollEndNotification>(
+        onNotification: (notification) {
+          if (notification.depth == 0 &&
+              _pageController.page?.round() == _tabStats) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted && _pageController.page?.round() == _tabStats) {
+                _statsKey.currentState?.onVisit(
+                  isVisible: () =>
+                      mounted &&
+                      _pageController.hasClients &&
+                      _pageController.page == _tabStats,
+                );
+              }
+            });
           }
-          setState(() {
-            _currentIndex = index;
-          });
+          return false;
         },
-        // Children order MUST match the _tab* indices above.
-        children: [
-          StarredScreen(
-            key: _starredKey,
-            onNavigateToTask: (task) async {
-              await context.read<TaskProvider>().navigateToTask(task);
-              if (!mounted) return;
-              _pageController.animateToPage(
-                _tabAllTasks,
-                duration: const Duration(milliseconds: 300),
-                curve: Curves.easeInOut,
-              );
-            },
-          ),
-          TodaysFiveScreen(
-            key: _todaysFiveKey,
-            onNavigateToTask: (task) async {
-              await context.read<TaskProvider>().navigateToTask(task);
-              if (!mounted) return;
-              _pageController.animateToPage(
-                _tabAllTasks,
-                duration: const Duration(milliseconds: 300),
-                curve: Curves.easeInOut,
-              );
-            },
-          ),
-          TaskListScreen(key: _taskListKey),
-        ],
+        child: PageView(
+          controller: _pageController,
+          physics: const _LessAggressivePagePhysics(),
+          onPageChanged: (index) {
+            if (index == _tabToday) {
+              _todaysFiveKey.currentState?.refreshSnapshots();
+            } else if (index == _tabAllTasks) {
+              _taskListKey.currentState?.loadTodaysFiveIds();
+            }
+            setState(() {
+              _currentIndex = index;
+            });
+          },
+          // Children order MUST match the _tab* indices above.
+          children: [
+            StarredScreen(
+              key: _starredKey,
+              onNavigateToTask: (task) async {
+                await context.read<TaskProvider>().navigateToTask(task);
+                if (!mounted) return;
+                _pageController.animateToPage(
+                  _tabAllTasks,
+                  duration: const Duration(milliseconds: 300),
+                  curve: Curves.easeInOut,
+                );
+              },
+            ),
+            TodaysFiveScreen(
+              key: _todaysFiveKey,
+              onNavigateToTask: (task) async {
+                await context.read<TaskProvider>().navigateToTask(task);
+                if (!mounted) return;
+                _pageController.animateToPage(
+                  _tabAllTasks,
+                  duration: const Duration(milliseconds: 300),
+                  curve: Curves.easeInOut,
+                );
+              },
+            ),
+            TaskListScreen(key: _taskListKey),
+            StatsScreen(key: _statsKey),
+          ],
+        ),
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _currentIndex,
@@ -287,6 +321,11 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             icon: Icon(Icons.list_outlined),
             selectedIcon: Icon(Icons.list),
             label: 'All Tasks',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.bar_chart_outlined),
+            selectedIcon: Icon(Icons.bar_chart),
+            label: 'Stats',
           ),
         ],
       ),

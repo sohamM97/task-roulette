@@ -15,6 +15,7 @@ import '../models/task.dart';
 import '../models/task_relationship.dart';
 import 'todays_five_pin_helper.dart' show maxSlots;
 import '../models/task_schedule.dart';
+import 'xp_config.dart';
 import '../platform/platform_utils.dart'
     if (dart.library.io) '../platform/platform_utils_native.dart' as platform;
 
@@ -184,6 +185,21 @@ class DatabaseHelper {
         ''');
         await db.execute('CREATE INDEX idx_task_schedules_task_id ON task_schedules(task_id)');
         await db.execute('CREATE UNIQUE INDEX idx_task_schedules_sync_id ON task_schedules(sync_id)');
+        await db.execute('''
+          CREATE TABLE xp_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_type TEXT NOT NULL,
+            xp_amount INTEGER NOT NULL,
+            task_id INTEGER,
+            date TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            sync_id TEXT,
+            FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE SET NULL
+          )
+        ''');
+        await db.execute('CREATE INDEX idx_xp_events_date ON xp_events(date)');
+        await db.execute('CREATE INDEX idx_xp_events_event_type ON xp_events(event_type)');
+        await db.execute('CREATE UNIQUE INDEX idx_xp_events_sync_id ON xp_events(sync_id)');
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -372,6 +388,23 @@ class DatabaseHelper {
             )
           ''');
         }
+        if (oldVersion < 24) {
+          await db.execute('''
+            CREATE TABLE IF NOT EXISTS xp_events (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              event_type TEXT NOT NULL,
+              xp_amount INTEGER NOT NULL,
+              task_id INTEGER,
+              date TEXT NOT NULL,
+              created_at INTEGER NOT NULL,
+              sync_id TEXT,
+              FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE SET NULL
+            )
+          ''');
+          await db.execute('CREATE INDEX IF NOT EXISTS idx_xp_events_date ON xp_events(date)');
+          await db.execute('CREATE INDEX IF NOT EXISTS idx_xp_events_event_type ON xp_events(event_type)');
+          await db.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_xp_events_sync_id ON xp_events(sync_id)');
+        }
       },
     );
   }
@@ -384,7 +417,7 @@ class DatabaseHelper {
   }
 
   static const _maxBackupSizeBytes = 100 * 1024 * 1024; // 100 MB
-  static const _dbVersion = 23;
+  static const _dbVersion = 24;
   static const _expectedTables = ['tasks', 'task_relationships', 'task_dependencies'];
 
   /// Validates that [sourcePath] is a valid TaskRoulette backup.
@@ -1802,6 +1835,7 @@ class DatabaseHelper {
       final map = task.toMap();
       map['sync_status'] = 'pending';
       await txn.insert('tasks', map);
+      await _relinkXpEventsInTxn(txn, [task]);
 
       for (final parentId in parentIds) {
         await txn.insert('task_relationships', {
@@ -2414,6 +2448,7 @@ class DatabaseHelper {
         map['sync_status'] = 'pending';
         await txn.insert('tasks', map);
       }
+      await _relinkXpEventsInTxn(txn, tasks);
 
       // Build sync_id lookup for relationship/dependency sync queue cleanup
       final syncMap = <int, String>{};
@@ -2492,6 +2527,7 @@ class DatabaseHelper {
     final db = await database;
     await db.transaction((txn) async {
       await txn.delete('sync_queue');
+      await txn.delete('xp_events');
       await txn.delete('todays_five_state');
       await txn.delete('todays_five_deadline_suppressed');
       await txn.delete('task_schedules');
@@ -2555,13 +2591,14 @@ class DatabaseHelper {
   /// - 'relationship': 'parentSyncId:childSyncId' (key1:key2)
   /// - 'dependency': 'taskSyncId:dependsOnSyncId' (key1:key2)
   /// - 'schedule': 'scheduleSyncId' (key1 only)
+  /// - 'xp_event': 'xpEventSyncId' (key1 only)
   Future<Set<String>> getPendingSyncAddKeys(String entityType) async {
     final db = await database;
     final rows = await db.query('sync_queue',
       columns: ['key1', 'key2'],
       where: "entity_type = ? AND action = 'add'",
       whereArgs: [entityType]);
-    if (entityType == 'schedule') {
+    if (entityType == 'schedule' || entityType == 'xp_event') {
       return rows.map((r) => r['key1'] as String).toSet();
     }
     return rows.map((r) => '${r['key1']}:${r['key2']}').toSet();
@@ -3623,5 +3660,412 @@ class DatabaseHelper {
       where: 'id = ?', whereArgs: [taskId]);
     if (rows.isEmpty) return false;
     return (rows.first['is_schedule_override'] as int) == 1;
+  }
+
+  // --- XP / Progression methods ---
+
+  /// Inserts an XP event and queues it for sync. Returns the row ID.
+  ///
+  /// There is at most one event per event type, task and date: an event that
+  /// already exists is left alone and its row ID is returned. So the "all
+  /// Today's 5 complete" bonus counts once a day however often it is awarded.
+  Future<int> insertXpEvent({
+    required String eventType,
+    required int xpAmount,
+    int? taskId,
+    required String date,
+  }) async {
+    final db = await database;
+    return db.transaction(
+        (txn) => _insertXpEventTxn(txn, eventType, xpAmount, taskId, date));
+  }
+
+  Future<int> _insertXpEventTxn(Transaction txn, String eventType, int xpAmount,
+      int? taskId, String date) async {
+    final syncId = await _xpEventSyncId(txn, eventType, taskId, date);
+    final existing = await txn.query('xp_events',
+        columns: ['id'], where: 'sync_id = ?', whereArgs: [syncId]);
+    if (existing.isNotEmpty) return existing.first['id'] as int;
+    final rowId = await txn.insert('xp_events', {
+      'event_type': eventType,
+      'xp_amount': xpAmount,
+      'task_id': taskId,
+      'date': date,
+      'created_at': DateTime.now().millisecondsSinceEpoch,
+      'sync_id': syncId,
+    });
+    // An undo followed by a redo reuses the sync id, so drop the pending
+    // removal from the undo before queueing the add.
+    await txn.delete('sync_queue',
+        where: "entity_type = 'xp_event' AND action = 'remove' AND key1 = ?",
+        whereArgs: [syncId]);
+    await txn.insert('sync_queue', {
+      'entity_type': 'xp_event', 'action': 'add', 'key1': syncId, 'key2': '',
+      'created_at': DateTime.now().millisecondsSinceEpoch,
+    });
+    return rowId;
+  }
+
+  /// Sync id for the XP event of [eventType] on [taskId] and [date], e.g. a
+  /// task with sync id `abc` marked "Done today" on 2026-10-07 always gets
+  /// `uuidv5("worked_on|abc|2026-10-07")`.
+  ///
+  /// Every device derives the same id for the same event, so two devices that
+  /// backfill the same history, or award the same action, write one Firestore
+  /// document instead of two.
+  Future<String> _xpEventSyncId(
+      DatabaseExecutor ex, String eventType, int? taskId, String date) async {
+    var taskKey = '';
+    if (taskId != null) {
+      final rows = await ex.query('tasks',
+          columns: ['sync_id'], where: 'id = ?', whereArgs: [taskId]);
+      taskKey = (rows.isEmpty ? null : rows.first['sync_id'] as String?) ??
+          'local-$taskId';
+    }
+    return _xpSyncIdFor(eventType, taskKey, date);
+  }
+
+  static String _xpSyncIdFor(String eventType, String taskKey, String date) =>
+      _uuid.v5(Namespace.url.value, '$eventType|$taskKey|$date');
+
+  /// Links the XP events of the restored [tasks] to them again.
+  ///
+  /// Deleting a task sets `task_id` to null on its XP events. An event belongs
+  /// to a task if the sync id made from that task's key matches the event's.
+  Future<void> _relinkXpEventsInTxn(Transaction txn, List<Task> tasks) async {
+    final unlinked = await txn.query('xp_events',
+        columns: ['id', 'event_type', 'date', 'sync_id'],
+        where: 'task_id IS NULL AND event_type != ?',
+        whereArgs: [XpEventType.todaysFiveComplete]);
+    for (final event in unlinked) {
+      for (final task in tasks) {
+        // An event earned before the task had a sync id uses the local key.
+        final taskKeys = [if (task.syncId != null) task.syncId!, 'local-${task.id}'];
+        final isOwner = taskKeys.any((key) =>
+            _xpSyncIdFor(event['event_type'] as String, key,
+                event['date'] as String) ==
+            event['sync_id']);
+        if (!isOwner) continue;
+        await txn.update('xp_events', {'task_id': task.id},
+            where: 'id = ?', whereArgs: [event['id']]);
+        break;
+      }
+    }
+  }
+
+  /// Deletes the [eventType] XP event(s) of [taskId] on [date], or on every
+  /// date when [date] is null. Used for undo (e.g. uncompleting a task
+  /// revokes the XP).
+  Future<int> deleteXpEventsForTask(int taskId, String eventType, String? date) {
+    if (date == null) {
+      return _deleteXpEventsAndQueue(
+          'task_id = ? AND event_type = ?', [taskId, eventType]);
+    }
+    return _deleteXpEventsAndQueue(
+        'task_id = ? AND event_type = ? AND date = ?',
+        [taskId, eventType, date]);
+  }
+
+  Future<int> deleteStartXpForTask(int taskId, int startedAt) {
+    final date = _dateKey(DateTime.fromMillisecondsSinceEpoch(startedAt));
+    // Start and completion can share bonus rows on the same day.
+    return _deleteXpEventsAndQueue('''
+      task_id = ? AND date = ? AND (
+        event_type = ? OR (
+          event_type IN (?, ?) AND NOT EXISTS (
+            SELECT 1 FROM xp_events
+            WHERE task_id = ? AND date = ? AND event_type IN (?, ?)
+          )
+        )
+      )
+    ''', [
+      taskId, date, XpEventType.taskStarted,
+      XpEventType.todaysFiveBonus, XpEventType.highPriorityBonus,
+      taskId, date, XpEventType.workedOn, XpEventType.taskComplete,
+    ]);
+  }
+
+  /// Deletes the task-less [eventType] XP event on [date], such as the "all
+  /// Today's 5 complete" bonus.
+  Future<int> deleteXpEventForDay(String eventType, String date) {
+    return _deleteXpEventsAndQueue(
+        'task_id IS NULL AND event_type = ? AND date = ?', [eventType, date]);
+  }
+
+  /// Deletes the XP events matching [where] and queues a removal for each, so
+  /// the push tombstones them in Firestore and other devices drop them too.
+  Future<int> _deleteXpEventsAndQueue(String where, List<Object?> args) async {
+    final db = await database;
+    return db.transaction((txn) async {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final rows = await txn.query('xp_events',
+          columns: ['sync_id'], where: where, whereArgs: args);
+      final deleted = await txn.delete('xp_events', where: where, whereArgs: args);
+      for (final row in rows) {
+        final syncId = row['sync_id'] as String?;
+        if (syncId == null) continue;
+        await txn.delete('sync_queue',
+            where: "entity_type = 'xp_event' AND action = 'add' AND key1 = ?",
+            whereArgs: [syncId]);
+        await txn.insert('sync_queue', {
+          'entity_type': 'xp_event', 'action': 'remove', 'key1': syncId,
+          'key2': '', 'created_at': now,
+        });
+      }
+      return deleted;
+    });
+  }
+
+  /// Returns total XP earned (all time).
+  Future<int> getTotalXp() async {
+    final db = await database;
+    final result = await db.rawQuery(
+      'SELECT COALESCE(SUM(xp_amount), 0) AS total FROM xp_events');
+    return (result.first['total'] as int?) ?? 0;
+  }
+
+  /// Returns the XP earned on [date] (YYYY-MM-DD).
+  Future<int> getXpForDate(String date) async {
+    final db = await database;
+    final result = await db.rawQuery(
+      'SELECT COALESCE(SUM(xp_amount), 0) AS total FROM xp_events WHERE date = ?',
+      [date]);
+    return (result.first['total'] as int?) ?? 0;
+  }
+
+  /// Returns daily task completion counts for the week starting on [mondayDate].
+  Future<List<int>> getCompletionsForWeek(String mondayDate) async {
+    final monday = DateTime.parse(mondayDate);
+    final mondayMs = monday.millisecondsSinceEpoch;
+    final nextMondayMs = monday.add(const Duration(days: 7)).millisecondsSinceEpoch;
+
+    final db = await database;
+    // Count tasks completed each day
+    final completedRows = await db.rawQuery('''
+      SELECT DATE(completed_at / 1000, 'unixepoch', 'localtime') AS day, COUNT(*) AS cnt
+      FROM tasks
+      WHERE completed_at >= ? AND completed_at < ?
+      GROUP BY day
+    ''', [mondayMs, nextMondayMs]);
+
+    // Count tasks worked-on each day (via last_worked_at, excluding already-counted completions)
+    final workedRows = await db.rawQuery('''
+      SELECT DATE(last_worked_at / 1000, 'unixepoch', 'localtime') AS day, COUNT(*) AS cnt
+      FROM tasks
+      WHERE last_worked_at >= ? AND last_worked_at < ?
+        AND (completed_at IS NULL OR completed_at < ? OR completed_at >= ?)
+      GROUP BY day
+    ''', [mondayMs, nextMondayMs, mondayMs, nextMondayMs]);
+
+    final weekCounts = List.filled(7, 0);
+    for (final row in completedRows) {
+      final day = row['day'] as String?;
+      if (day == null) continue;
+      final date = DateTime.parse(day);
+      final idx = date.weekday - 1;
+      if (idx >= 0 && idx < 7) weekCounts[idx] += (row['cnt'] as int?) ?? 0;
+    }
+    for (final row in workedRows) {
+      final day = row['day'] as String?;
+      if (day == null) continue;
+      final date = DateTime.parse(day);
+      final idx = date.weekday - 1;
+      if (idx >= 0 && idx < 7) weekCounts[idx] += (row['cnt'] as int?) ?? 0;
+    }
+    return weekCounts;
+  }
+
+  /// Returns daily XP sums for a week (Mon–Sun).
+  /// [mondayDate] is the Monday in YYYY-MM-DD format.
+  /// Returns a list of 7 ints (index 0 = Monday).
+  Future<List<int>> getXpForWeek(String mondayDate) async {
+    final monday = DateTime.parse(mondayDate);
+    final sunday = monday.add(const Duration(days: 6));
+    final sundayDate = _dateKey(sunday);
+
+    final db = await database;
+    final rows = await db.rawQuery('''
+      SELECT date, SUM(xp_amount) AS total
+      FROM xp_events
+      WHERE date >= ? AND date <= ?
+      GROUP BY date
+      ORDER BY date ASC
+    ''', [mondayDate, sundayDate]);
+
+    final weekXp = List.filled(7, 0);
+    for (final row in rows) {
+      final date = DateTime.parse(row['date'] as String);
+      final dayIndex = date.weekday - 1; // Monday=0, Sunday=6
+      weekXp[dayIndex] = (row['total'] as int?) ?? 0;
+    }
+    return weekXp;
+  }
+
+  /// Returns the latest "Done today" and "Done for good" actions that earned
+  /// XP, newest first, at most [limit]. Actions on deleted tasks are left out.
+  Future<List<RecentWin>> getRecentWins({required int limit}) async {
+    final db = await database;
+    final rows = await db.rawQuery('''
+      SELECT t.name, xe.event_type, xe.xp_amount, xe.date
+      FROM xp_events xe
+      JOIN tasks t ON t.id = xe.task_id
+      WHERE xe.event_type IN (?, ?)
+      ORDER BY xe.created_at DESC, xe.id DESC
+      LIMIT ?
+    ''', [XpEventType.workedOn, XpEventType.taskComplete, limit]);
+    return [
+      for (final row in rows)
+        (
+          taskName: row['name'] as String,
+          finished: row['event_type'] == XpEventType.taskComplete,
+          xp: row['xp_amount'] as int,
+          date: row['date'] as String,
+        ),
+    ];
+  }
+
+  /// Returns number of active days in the given week (0–7).
+  Future<int> getWeekActiveDays(String mondayDate) async {
+    final monday = DateTime.parse(mondayDate);
+    final sundayDate = _dateKey(monday.add(const Duration(days: 6)));
+
+    final db = await database;
+    final result = await db.rawQuery('''
+      SELECT COUNT(DISTINCT date) AS cnt
+      FROM xp_events
+      WHERE date >= ? AND date <= ?
+    ''', [mondayDate, sundayDate]);
+    return (result.first['cnt'] as int?) ?? 0;
+  }
+
+  /// Returns all XP events that have sync_ids (for Firestore push).
+  Future<List<Map<String, dynamic>>> getXpEventsForSync() async {
+    final db = await database;
+    return db.rawQuery('''
+      SELECT xe.*, t.sync_id AS task_sync_id
+      FROM xp_events xe
+      LEFT JOIN tasks t ON xe.task_id = t.id
+      WHERE xe.sync_id IS NOT NULL
+    ''');
+  }
+
+  /// Upserts an XP event from Firestore (pull). Matches on sync_id.
+  /// [taskSyncId] is resolved to the local task, so an undo on this device
+  /// can find XP another device awarded.
+  ///
+  /// An event with a local add or removal still queued for the push is left
+  /// alone. Returns true if a row was inserted or changed.
+  Future<bool> upsertXpEventFromRemote({
+    required String syncId,
+    required String eventType,
+    required int xpAmount,
+    String? taskSyncId,
+    required String date,
+    required int createdAt,
+  }) async {
+    final db = await database;
+    return db.transaction((txn) async {
+      // Bug fix: an undo not pushed yet used to come back here, because the
+      // cloud still had the event. The queued change wins until it is pushed.
+      final queued = await txn.query('sync_queue',
+          columns: ['id'],
+          where: "entity_type = 'xp_event' AND key1 = ?",
+          whereArgs: [syncId],
+          limit: 1);
+      if (queued.isNotEmpty) return false;
+
+      final existing = await txn.query('xp_events',
+          columns: ['xp_amount', 'created_at'],
+          where: 'sync_id = ?',
+          whereArgs: [syncId]);
+      if (existing.isNotEmpty) {
+        // Bug fix: an existing event used to be left as it was. Completing a
+        // task again on the same day reuses the sync id but can earn a
+        // different amount, so XP totals differed between devices.
+        final row = existing.first;
+        if (row['xp_amount'] == xpAmount && row['created_at'] == createdAt) {
+          return false;
+        }
+        await txn.update(
+            'xp_events', {'xp_amount': xpAmount, 'created_at': createdAt},
+            where: 'sync_id = ?', whereArgs: [syncId]);
+        return true;
+      }
+
+      int? taskId;
+      if (taskSyncId != null) {
+        final rows = await txn.query('tasks',
+            columns: ['id'], where: 'sync_id = ?', whereArgs: [taskSyncId]);
+        if (rows.isNotEmpty) taskId = rows.first['id'] as int;
+      }
+      await txn.insert('xp_events', {
+        'event_type': eventType,
+        'xp_amount': xpAmount,
+        'task_id': taskId,
+        'date': date,
+        'created_at': createdAt,
+        'sync_id': syncId,
+      });
+      return true;
+    });
+  }
+
+  /// Deletes all XP events (used by replaceLocalWithCloud).
+  Future<void> deleteAllXpEvents() async {
+    final db = await database;
+    await db.delete('xp_events');
+  }
+
+  /// Returns an XP event by sync_id (for individual push from sync queue).
+  Future<Map<String, dynamic>?> getXpEventBySyncId(String syncId) async {
+    final db = await database;
+    final rows = await db.rawQuery('''
+      SELECT xe.*, t.sync_id AS task_sync_id
+      FROM xp_events xe
+      LEFT JOIN tasks t ON xe.task_id = t.id
+      WHERE xe.sync_id = ?
+    ''', [syncId]);
+    if (rows.isEmpty) return null;
+    return rows.first;
+  }
+
+  /// Returns XP event sync_ids (for reconciliation during pull): all of them,
+  /// or only events dated on or after [sinceDate] (YYYY-MM-DD).
+  Future<Set<String>> getAllXpEventSyncIds({String? sinceDate}) async {
+    final db = await database;
+    final rows = sinceDate == null
+        ? await db.rawQuery(
+            'SELECT sync_id FROM xp_events WHERE sync_id IS NOT NULL')
+        : await db.rawQuery(
+            'SELECT sync_id FROM xp_events WHERE sync_id IS NOT NULL AND date >= ?',
+            [sinceDate]);
+    return rows.map((r) => r['sync_id'] as String).toSet();
+  }
+
+  /// Deletes an XP event by sync_id (used during pull reconciliation).
+  /// Queues nothing: the removal came from the cloud. An event with an add
+  /// still queued for the push is kept. Returns true if a row was deleted.
+  Future<bool> deleteXpEventBySyncId(String syncId) async {
+    final db = await database;
+    // Bug fix: the pull used to read the queued adds before asking the cloud,
+    // so XP earned during that request was deleted and never pushed. Checking
+    // the queue in the DELETE itself leaves no gap.
+    final deleted = await db.delete('xp_events',
+        where: '''
+          sync_id = ? AND NOT EXISTS (
+            SELECT 1 FROM sync_queue
+            WHERE entity_type = 'xp_event' AND action = 'add'
+              AND key1 = xp_events.sync_id
+          )
+        ''',
+        whereArgs: [syncId]);
+    return deleted > 0;
+  }
+
+  /// Returns YYYY-MM-DD date key from DateTime.
+  static String _dateKey(DateTime dt) {
+    return '${dt.year.toString().padLeft(4, '0')}-'
+        '${dt.month.toString().padLeft(2, '0')}-'
+        '${dt.day.toString().padLeft(2, '0')}';
   }
 }

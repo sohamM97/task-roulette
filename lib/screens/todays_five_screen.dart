@@ -372,7 +372,10 @@ class TodaysFiveScreenState extends State<TodaysFiveScreen>
     final allLeaves = await provider.getAllLeafTasks();
     final leafById = {for (final leaf in allLeaves) leaf.id!: leaf};
     final refreshed = <Task>[];
-    for (final t in _todaysTasks) {
+    // Walk a copy: this loop awaits a DB read for each non-leaf, and a restore
+    // running at the same time can remove a task from _todaysTasks in between.
+    // Walking _todaysTasks itself throws ConcurrentModificationError then.
+    for (final t in List.of(_todaysTasks)) {
       if (leafById.containsKey(t.id)) {
         // Still a leaf — getAllLeafTasks just read it fresh.
         final fresh = leafById[t.id];
@@ -795,7 +798,7 @@ class TodaysFiveScreenState extends State<TodaysFiveScreen>
 
   Future<void> _stopWorking(Task task) async {
     final provider = context.read<TaskProvider>();
-    await provider.unstartTask(task.id!);
+    await provider.unstartTask(task.id!, revokeStartXp: true);
     await _refreshTaskSnapshot(task.id!);
     if (!mounted) return;
     setState(() {});
@@ -815,6 +818,8 @@ class TodaysFiveScreenState extends State<TodaysFiveScreen>
 
   /// Runs the shared "Done today" / "Done for good!" action for [task] and
   /// keeps its [DoneOutcome], so tapping the done card later can reverse it.
+  /// TaskProvider awards and revokes the XP, including the "all Today's 5
+  /// complete" bonus.
   Future<void> _markTaskDone(Task task, DoneChoice choice) async {
     final id = task.id!;
     final workedOn = choice == DoneChoice.today;

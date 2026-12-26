@@ -56,6 +56,7 @@ class FirestoreService {
   String _dependenciesPath(String uid) => '$_baseUrl/users/$uid/dependencies';
   String _todaysFivePath(String uid) => '$_baseUrl/users/$uid/todays_five';
   String _schedulesPath(String uid) => '$_baseUrl/users/$uid/schedules';
+  String _xpEventsPath(String uid) => '$_baseUrl/users/$uid/xp_events';
 
   // --- Push ---
 
@@ -552,6 +553,210 @@ class FirestoreService {
     return results;
   }
 
+  // --- XP Events ---
+
+  /// Pushes xp_events to Firestore using batch commit (up to 500 per batch).
+  Future<void> pushXpEvents(
+    String uid,
+    String idToken,
+    List<Map<String, dynamic>> xpEvents,
+  ) async {
+    if (xpEvents.isEmpty) return;
+    // updated_at lets other devices find this event in a delta pull. The
+    // whole document is replaced, which also clears the deleted_at of an
+    // event that was revoked and then awarded again.
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (var i = 0; i < xpEvents.length; i += 500) {
+      final batch = xpEvents.skip(i).take(500).toList();
+      final writes = batch.map((e) {
+        final syncId = e['sync_id'] as String;
+        final fields = <String, dynamic>{
+          'event_type': {'stringValue': e['event_type'] as String},
+          'xp_amount': {'integerValue': (e['xp_amount'] as int).toString()},
+          'date': {'stringValue': e['date'] as String},
+          'created_at': {'integerValue': (e['created_at'] as int).toString()},
+          'updated_at': {'integerValue': now.toString()},
+        };
+        if (e['task_sync_id'] != null) {
+          fields['task_sync_id'] = {'stringValue': e['task_sync_id'] as String};
+        }
+        return {
+          'update': {
+            'name': 'projects/$_projectId/databases/(default)/documents/users/$uid/xp_events/$syncId',
+            'fields': fields,
+          },
+        };
+      }).toList();
+
+      final commitUrl = Uri.parse(
+        'https://firestore.googleapis.com/v1/projects/$_projectId/databases/(default)/documents:commit',
+      );
+      final response = await _post(
+        commitUrl,
+        headers: _headers(idToken),
+        body: json.encode({'writes': writes}),
+      );
+      if (response.statusCode != 200) {
+        throw FirestoreException('Push xp_events failed: ${response.statusCode} ${response.body}');
+      }
+    }
+  }
+
+  /// Soft-deletes an xp_event: sets deleted_at so other devices see the
+  /// removal in their delta pull. A hard delete would leave nothing for a
+  /// delta pull to find.
+  Future<void> deleteXpEvent(
+    String uid,
+    String idToken,
+    String xpEventSyncId,
+  ) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    // Relative path — see deleteRelationship for why a full URL here is a bug.
+    await _softDelete('users/$uid/xp_events/$xpEventSyncId', idToken, {
+      'updated_at': {'integerValue': now.toString()},
+      'deleted_at': {'integerValue': now.toString()},
+    });
+  }
+
+  /// Pulls xp_events updated since [lastSyncAt], tombstones included.
+  /// Each result has a `deleted` flag; tombstones carry only `sync_id`.
+  Future<List<Map<String, dynamic>>> pullXpEventsSince(
+    String uid,
+    String idToken,
+    int lastSyncAt,
+  ) async {
+    final queryUrl = Uri.parse(
+      'https://firestore.googleapis.com/v1/projects/$_projectId/databases/(default)/documents/users/$uid:runQuery',
+    );
+    final response = await _post(
+      queryUrl,
+      headers: _headers(idToken),
+      body: json.encode({
+        'structuredQuery': {
+          'from': [{'collectionId': 'xp_events'}],
+          'where': {
+            'fieldFilter': {
+              'field': {'fieldPath': 'updated_at'},
+              'op': 'GREATER_THAN',
+              'value': {'integerValue': lastSyncAt.toString()},
+            },
+          },
+        },
+      }),
+    );
+    if (response.statusCode != 200) {
+      throw FirestoreException('Query xp_events failed: ${response.statusCode}');
+    }
+    final decoded = json.decode(response.body);
+    if (decoded is! List) return [];
+    final results = <Map<String, dynamic>>[];
+    for (final result in decoded) {
+      final doc = (result as Map<String, dynamic>)['document'] as Map<String, dynamic>?;
+      if (doc == null) continue;
+      final fields = doc['fields'] as Map<String, dynamic>?;
+      if (fields == null) continue;
+      final syncId = (doc['name'] as String).split('/').last;
+      if (_intFieldNullable(fields, 'deleted_at') != null) {
+        results.add({'sync_id': syncId, 'deleted': true});
+        continue;
+      }
+      results.add(_xpEventFromFields(syncId, fields));
+    }
+    return results;
+  }
+
+  /// Queries the xp_events dated on or after [sinceDate]. Tombstones have no
+  /// `date` field, so the query never returns them.
+  Future<List<Map<String, dynamic>>> _pullXpEventsFromDate(
+    String uid,
+    String idToken,
+    String sinceDate,
+  ) async {
+    final queryUrl = Uri.parse(
+      'https://firestore.googleapis.com/v1/projects/$_projectId/databases/(default)/documents/users/$uid:runQuery',
+    );
+    final response = await _post(
+      queryUrl,
+      headers: _headers(idToken),
+      body: json.encode({
+        'structuredQuery': {
+          'from': [{'collectionId': 'xp_events'}],
+          'where': {
+            'fieldFilter': {
+              'field': {'fieldPath': 'date'},
+              'op': 'GREATER_THAN_OR_EQUAL',
+              'value': {'stringValue': sinceDate},
+            },
+          },
+        },
+      }),
+    );
+    if (response.statusCode != 200) {
+      throw FirestoreException('Query xp_events failed: ${response.statusCode}');
+    }
+    final decoded = json.decode(response.body);
+    if (decoded is! List) return [];
+    final results = <Map<String, dynamic>>[];
+    for (final result in decoded) {
+      final doc = (result as Map<String, dynamic>)['document'] as Map<String, dynamic>?;
+      if (doc == null) continue;
+      final fields = doc['fields'] as Map<String, dynamic>?;
+      if (fields == null) continue;
+      if (_intFieldNullable(fields, 'deleted_at') != null) continue;
+      final syncId = (doc['name'] as String).split('/').last;
+      results.add(_xpEventFromFields(syncId, fields));
+    }
+    return results;
+  }
+
+  Map<String, dynamic> _xpEventFromFields(
+      String syncId, Map<String, dynamic> fields) {
+    return {
+      'sync_id': syncId,
+      'event_type': _stringField(fields, 'event_type', maxLength: _maxTypeFieldLen) ?? '',
+      'xp_amount': _intField(fields, 'xp_amount'),
+      'task_sync_id': _stringField(fields, 'task_sync_id', maxLength: _maxSyncIdLen),
+      'date': _stringField(fields, 'date', maxLength: _maxTypeFieldLen) ?? '',
+      'created_at': _intField(fields, 'created_at'),
+      'deleted': false,
+    };
+  }
+
+  /// Pulls all live (not tombstoned) xp_events from Firestore, or with
+  /// [sinceDate] (YYYY-MM-DD) only those dated on or after it.
+  Future<List<Map<String, dynamic>>> pullAllXpEvents(
+    String uid,
+    String idToken, {
+    String? sinceDate,
+  }) async {
+    if (sinceDate != null) {
+      return _pullXpEventsFromDate(uid, idToken, sinceDate);
+    }
+    final results = <Map<String, dynamic>>[];
+    String? pageToken;
+    do {
+      var url = '${_xpEventsPath(uid)}?pageSize=300';
+      if (pageToken != null) url += '&pageToken=$pageToken';
+      final response = await _get(Uri.parse(url), headers: _headers(idToken));
+      if (response.statusCode != 200) {
+        throw FirestoreException('Pull xp_events failed: ${response.statusCode}');
+      }
+      final body = json.decode(response.body) as Map<String, dynamic>;
+      final docs = body['documents'] as List<dynamic>? ?? [];
+      for (final doc in docs) {
+        final fields = (doc as Map<String, dynamic>)['fields'] as Map<String, dynamic>?;
+        if (fields == null) continue;
+        // Skip tombstoned docs — full pull only includes live data
+        if (_intFieldNullable(fields, 'deleted_at') != null) continue;
+        final docName = doc['name'] as String;
+        final syncId = docName.split('/').last;
+        results.add(_xpEventFromFields(syncId, fields));
+      }
+      pageToken = body['nextPageToken'] as String?;
+    } while (pageToken != null);
+    return results;
+  }
+
   // --- Today's 5 ---
 
   /// Pushes Today's 5 state for a given date to Firestore.
@@ -1009,7 +1214,12 @@ class FirestoreService {
         },
       }),
     );
-    if (response.statusCode != 200) return; // Best-effort cleanup
+    if (response.statusCode != 200) {
+      // Tombstones that stay don't affect sync, so log and don't throw.
+      debugLog('cleanupTombstones($collectionId): query failed '
+          '(${response.statusCode}) ${response.body}');
+      return;
+    }
     final decoded = json.decode(response.body);
     if (decoded is! List) return;
     final writes = <Map<String, dynamic>>[];

@@ -8,6 +8,7 @@ import 'package:task_roulette/data/database_helper.dart';
 import 'package:task_roulette/data/todays_five_pin_helper.dart';
 import 'package:task_roulette/models/task.dart';
 import 'package:task_roulette/providers/auth_provider.dart';
+import 'package:task_roulette/providers/progression_provider.dart';
 import 'package:task_roulette/providers/task_provider.dart';
 import 'package:task_roulette/providers/theme_provider.dart';
 import 'package:task_roulette/screens/todays_five_screen.dart';
@@ -82,6 +83,7 @@ void main() {
       providers: [
         ChangeNotifierProvider.value(value: provider),
         ChangeNotifierProvider(create: (_) => ThemeProvider()),
+        ChangeNotifierProvider(create: (_) => ProgressionProvider()),
         ChangeNotifierProvider.value(value: authProvider),
         Provider<SyncService>(
           create: (_) => SyncService(authProvider),

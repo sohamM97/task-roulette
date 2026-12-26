@@ -87,12 +87,26 @@ class SyncService {
 
   static const _prefsKeyLastSyncAt = 'sync_last_sync_at';
   static const _prefsKeyInitialMigrationDone = 'sync_initial_migration_done';
+
+  /// The uid whose whole XP history this device has downloaded.
+  static const _prefsKeyXpHistoryLoadedFor = 'sync_xp_history_loaded_for';
   // The Today's 5 LWW timestamp is owned + stamped by DatabaseHelper (every
   // local save stamps it); we only read it here — see
   // [DatabaseHelper.prefsKeyTodaysFivePersistedAt].
 
   static const _pushDebounceDelay = Duration(seconds: 5);
   static const _pullInterval = Duration(minutes: 5);
+
+  /// A forced full pull re-reads only the XP events dated within this many
+  /// days. XP events are never removed, so reading them all on every full
+  /// pull (~24 a day across two open devices) would pass Firestore's free
+  /// 50K reads/day within about a year. Changes to older events still arrive
+  /// through the delta query, which forced full pulls run too. A device reads
+  /// them all once per account, and after [_tombstoneMaxAge] without a pull.
+  static const _xpFullPullWindowDays = 30;
+
+  /// Full pulls delete tombstones older than this from Firestore.
+  static const _tombstoneMaxAge = Duration(days: 7);
 
   /// [firestore] is injectable so tests can drive `pull`/`push` against a fake
   /// Firestore without real network/env config; production passes nothing.
@@ -283,6 +297,12 @@ class SyncService {
         await _firestore.pushSchedules(uid, idToken, schedules);
       }
 
+      // Push all xp_events
+      final xpEventsInit = await _db.getXpEventsForSync();
+      if (xpEventsInit.isNotEmpty) {
+        await _firestore.pushXpEvents(uid, idToken, xpEventsInit);
+      }
+
       // Mark all tasks as synced
       final taskIds = allTasks.where((t) => t.id != null).map((t) => t.id!).toList();
       await _db.markTasksSynced(taskIds);
@@ -344,6 +364,12 @@ class SyncService {
       final remoteSchedules = await _firestore.pullAllSchedules(uid, idToken);
       for (final schedule in remoteSchedules) {
         await _db.upsertScheduleFromRemote(schedule);
+      }
+
+      // Pull all xp_events (after tasks, so their task links resolve)
+      final remoteXpEventsReplace = await _firestore.pullAllXpEvents(uid, idToken);
+      for (final xpEvent in remoteXpEventsReplace) {
+        await _upsertRemoteXpEvent(xpEvent);
       }
 
       // Pull Today's 5 state (+ deadline suppressions). Bug fix: this restore
@@ -409,6 +435,11 @@ class SyncService {
         final syncId = sched['sync_id'] as String;
         await _firestore.deleteSchedule(uid, idToken, syncId);
       }
+      final remoteXpEventsCloud = await _firestore.pullAllXpEvents(uid, idToken);
+      for (final xpEvent in remoteXpEventsCloud) {
+        await _firestore.deleteXpEvent(
+            uid, idToken, xpEvent['sync_id'] as String);
+      }
 
       // Now push all local data to cloud
       final allTasks = await _db.getAllTasksWithSyncId();
@@ -424,6 +455,12 @@ class SyncService {
       final schedules = await _db.getAllSchedulesWithTaskSyncIds();
       if (schedules.isNotEmpty) {
         await _firestore.pushSchedules(uid, idToken, schedules);
+      }
+
+      // Push all xp_events
+      final xpEventsCloud = await _db.getXpEventsForSync();
+      if (xpEventsCloud.isNotEmpty) {
+        await _firestore.pushXpEvents(uid, idToken, xpEventsCloud);
       }
 
       // Mark all tasks as synced
@@ -525,6 +562,15 @@ class SyncService {
             } else if (action == 'remove') {
               await _firestore.deleteSchedule(uid, idToken, key1);
             }
+          case 'xp_event':
+            if (action == 'add') {
+              final data = await _db.getXpEventBySyncId(key1);
+              if (data != null) {
+                await _firestore.pushXpEvents(uid, idToken, [data]);
+              }
+            } else if (action == 'remove') {
+              await _firestore.deleteXpEvent(uid, idToken, key1);
+            }
         }
         await _db.deleteSyncQueueEntry(entryId);
       }
@@ -581,6 +627,8 @@ class SyncService {
 
       final prefs = await SharedPreferences.getInstance();
       var lastSyncAt = prefs.getInt(_prefsKeyLastSyncAt);
+      // The XP pull needs the saved cursor even when lastSyncAt is cleared below.
+      final savedCursor = lastSyncAt;
 
       // Full reconciliation (clear lastSyncAt) is forced in two cases, both of
       // which catch updates missed by delta pulls (e.g. when lastSyncAt advanced
@@ -810,7 +858,7 @@ class SyncService {
         // Clean up old tombstones (fire-and-forget, best-effort).
         // Only on full pull (app startup) — when all devices have had
         // a chance to see the tombstones.
-        const tombstoneMaxAge = Duration(days: 7);
+        const tombstoneMaxAge = _tombstoneMaxAge;
         // CR-fix I-49: purge old task tombstones too (added with task soft-delete).
         _firestore.cleanupTombstones(uid, idToken, 'tasks', tombstoneMaxAge).catchError(
             (e) => debugLog('Tombstone cleanup (tasks) failed: $e'));
@@ -820,6 +868,73 @@ class SyncService {
             (e) => debugLog('Tombstone cleanup (dependencies) failed: $e'));
         _firestore.cleanupTombstones(uid, idToken, 'schedules', tombstoneMaxAge).catchError(
             (e) => debugLog('Tombstone cleanup (schedules) failed: $e'));
+      }
+
+      // Pull xp_events: a delta on every pull, plus a comparison with the
+      // cloud's events on full pulls. The DB helper skips a removal while a
+      // local add is still queued, so XP earned since the last push isn't
+      // wiped by a pull that beats it.
+      // A device reads all XP history once per account. A saved cursor does not
+      // show that it has: "Merge both" sets one without downloading XP, and so
+      // did app versions without XP. Bug fix: such devices used to read only
+      // the last _xpFullPullWindowDays days and never got the older XP.
+      //
+      // A device whose last pull is older than _tombstoneMaxAge also reads it
+      // all: the tombstones it missed may already be cleaned up, so a delta
+      // would not show those removals.
+      final readAllXp = savedCursor == null ||
+          prefs.getString(_prefsKeyXpHistoryLoadedFor) != uid ||
+          DateTime.now().millisecondsSinceEpoch - savedCursor >=
+              _tombstoneMaxAge.inMilliseconds;
+      if (!readAllXp) {
+        // Bug fix: a forced full pull used to skip this query and read only
+        // the last _xpFullPullWindowDays days, then move the cursor on. A
+        // removal of older XP made by another device was then never read, and
+        // XP totals differed between devices for good. The delta now runs on
+        // forced full pulls too, from the cursor saved by the last pull.
+        final recentXpEvents =
+            await _firestore.pullXpEventsSince(uid, idToken, savedCursor);
+        for (final xpEvent in recentXpEvents) {
+          final syncId = xpEvent['sync_id'] as String;
+          if (xpEvent['deleted'] == true) {
+            final removed = await _db.deleteXpEventBySyncId(syncId);
+            if (removed) anyChange = true;
+          } else if (await _upsertRemoteXpEvent(xpEvent)) {
+            anyChange = true;
+          }
+        }
+      }
+      if (isFullPull || readAllXp) {
+        final sinceDate = readAllXp
+            ? null
+            : dateKeyFor(DateTime.now()
+                .subtract(const Duration(days: _xpFullPullWindowDays)));
+        final remoteXpEvents = (await _firestore.pullAllXpEvents(
+                uid, idToken, sinceDate: sinceDate))
+            .where((e) => e['deleted'] != true)
+            .toList();
+        for (final xpEvent in remoteXpEvents) {
+          if (await _upsertRemoteXpEvent(xpEvent)) anyChange = true;
+        }
+        // Remove local xp_events not in remote (skip pending push). Only
+        // events inside the window are compared: older ones were not read,
+        // so their absence means nothing.
+        final remoteXpEventIds =
+            remoteXpEvents.map((e) => e['sync_id'] as String).toSet();
+        final localXpEventIds =
+            await _db.getAllXpEventSyncIds(sinceDate: sinceDate);
+        for (final localSyncId in localXpEventIds) {
+          if (!remoteXpEventIds.contains(localSyncId)) {
+            final removed = await _db.deleteXpEventBySyncId(localSyncId);
+            if (removed) anyChange = true;
+          }
+        }
+        if (readAllXp) await prefs.setString(_prefsKeyXpHistoryLoadedFor, uid);
+      }
+      if (isFullPull) {
+        // After the XP delta, which has to read these tombstones first.
+        _firestore.cleanupTombstones(uid, idToken, 'xp_events', _tombstoneMaxAge).catchError(
+            (e) => debugLog('Tombstone cleanup (xp_events) failed: $e'));
       }
 
       // Pull Today's 5 state (+ deadline suppressions)
@@ -895,6 +1010,19 @@ class SyncService {
     if (e is FirestoreException) return 'Sync failed — please try again';
     if (e is TimeoutException) return 'Sync timed out — try again later';
     return 'Sync error — try again later';
+  }
+
+  /// Saves an XP event read from Firestore, unless a local change to it is
+  /// still queued. Returns true if a row was inserted or changed.
+  Future<bool> _upsertRemoteXpEvent(Map<String, dynamic> xpEvent) {
+    return _db.upsertXpEventFromRemote(
+      syncId: xpEvent['sync_id'] as String,
+      eventType: xpEvent['event_type'] as String,
+      xpAmount: xpEvent['xp_amount'] as int,
+      taskSyncId: xpEvent['task_sync_id'] as String?,
+      date: xpEvent['date'] as String,
+      createdAt: xpEvent['created_at'] as int,
+    );
   }
 
   /// Get a valid token, refreshing if expired or missing.

@@ -128,9 +128,12 @@ void showInfoSnackBar(BuildContext context, String message, {VoidCallback? onUnd
 
 /// Returns today's date as a 'YYYY-MM-DD' string, used as a key for
 /// Today's 5 state in the DB and Firestore.
-String todayDateKey() {
-  final now = DateTime.now();
-  return '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+String todayDateKey() => dateKeyFor(DateTime.now());
+
+/// Returns [date] as a 'YYYY-MM-DD' string, e.g. '2026-10-07'. Keys in this
+/// format sort in date order as plain strings.
+String dateKeyFor(DateTime date) {
+  return '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
 }
 
 /// Shortens an ancestor path for display in compact badges.

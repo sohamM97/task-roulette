@@ -777,7 +777,7 @@ class TaskListScreenState extends State<TaskListScreen>
   Future<void> _toggleStarted(Task task) async {
     final provider = context.read<TaskProvider>();
     if (task.isStarted) {
-      await provider.unstartTask(task.id!);
+      await provider.unstartTask(task.id!, revokeStartXp: true);
     } else {
       await provider.startTask(task.id!);
     }

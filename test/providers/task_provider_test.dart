@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:task_roulette/data/database_helper.dart';
+import 'package:task_roulette/data/xp_config.dart';
 import 'package:task_roulette/models/task.dart';
 import 'package:task_roulette/providers/task_provider.dart';
 
@@ -28,6 +29,70 @@ void main() {
 
   tearDown(() async {
     await db.reset();
+  });
+
+  group('task progression', () {
+    test('Stop working removes start XP and keeps completion XP', () async {
+      final startedAt = DateTime(2026, 4, 1, 12).millisecondsSinceEpoch;
+      final taskId = await db.insertTask(Task(name: 'Task', startedAt: startedAt));
+      const date = '2026-04-01';
+      for (final (type, amount) in [
+        (XpEventType.taskStarted, XpAmounts.taskStarted),
+        (XpEventType.workedOn, XpAmounts.workedOn),
+        (XpEventType.todaysFiveBonus, XpAmounts.todaysFiveBonus),
+      ]) {
+        await db.insertXpEvent(
+          eventType: type,
+          xpAmount: amount,
+          taskId: taskId,
+          date: date,
+        );
+      }
+
+      await provider.unstartTask(taskId, revokeStartXp: true);
+
+      expect((await db.getTaskById(taskId))!.startedAt, isNull);
+      expect(await db.getTotalXp(), 15);
+    });
+
+    test('Stop working revokes an automatic start award on its own', () async {
+      final startedAt = DateTime(2026, 4, 1, 12).millisecondsSinceEpoch;
+      final taskId = await db.insertTask(Task(name: 'Task', startedAt: startedAt));
+      await db.insertXpEvent(
+        eventType: XpEventType.taskStarted,
+        xpAmount: XpAmounts.taskStarted,
+        taskId: taskId,
+        date: '2026-04-01',
+      );
+
+      await provider.unstartTask(taskId, revokeStartXp: true);
+
+      expect(await db.getTotalXp(), 0);
+    });
+
+    test(
+      'starting a priority task awards start XP and the priority bonus',
+      () async {
+        final taskId = await db.insertTask(
+          Task(name: 'Priority task', priority: 1),
+        );
+        await provider.startTask(taskId);
+
+        expect(await db.getTotalXp(),
+            XpAmounts.taskStarted + XpAmounts.highPriorityBonus);
+      },
+    );
+
+    test(
+      'a start on behalf of Today updates the task without start XP',
+      () async {
+        final taskId = await db.insertTask(Task(name: 'Task finished today'));
+        await provider.startTask(taskId, awardXp: false);
+
+        expect((await db.getTaskById(taskId))!.startedAt, isNotNull);
+        expect(await db.getTotalXp(), 0);
+      },
+    );
   });
 
   group('completeTask', () {

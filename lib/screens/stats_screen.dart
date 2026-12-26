@@ -1,0 +1,668 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../data/xp_config.dart';
+import '../providers/progression_provider.dart';
+import '../providers/theme_provider.dart';
+import '../utils/display_utils.dart' show dateKeyFor;
+
+class StatsScreen extends StatefulWidget {
+  const StatsScreen({super.key});
+
+  @override
+  State<StatsScreen> createState() => StatsScreenState();
+}
+
+class StatsScreenState extends State<StatsScreen>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  bool _offeredClassPicker = false;
+  int? _celebratedTier;
+
+  Future<void> onVisit({required bool Function() isVisible}) async {
+    final provider = context.read<ProgressionProvider>();
+    await provider.refresh();
+    if (!mounted || !isVisible()) return;
+
+    final tier = await provider.takeUncelebratedTier(
+      isVisible: () => mounted && isVisible(),
+    );
+    if (!mounted || !isVisible()) return;
+    setState(() => _celebratedTier = tier);
+
+    if (_offeredClassPicker) return;
+    _offeredClassPicker = true;
+    if (!context.read<ProgressionProvider>().classChosen) {
+      _showClassPicker();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Stats'),
+        actions: [
+          Consumer<ProgressionProvider>(
+            builder: (context, provider, _) => IconButton(
+              icon: ImageIcon(
+                AssetImage(RankConfig.changeIconAsset(provider.rankClass)),
+                // The default 24 makes the symbol inside the arrows too small
+                // to read.
+                size: 36,
+              ),
+              // Keeps the button at the standard 48 px with the larger icon.
+              padding: const EdgeInsets.all(6),
+              tooltip: 'Change character',
+              onPressed: _showClassPicker,
+            ),
+          ),
+          Consumer<ThemeProvider>(
+            builder: (context, themeProvider, _) {
+              return IconButton(
+                icon: Icon(themeProvider.icon),
+                onPressed: themeProvider.toggle,
+                tooltip: 'Toggle theme',
+              );
+            },
+          ),
+        ],
+      ),
+      body: Consumer<ProgressionProvider>(
+        builder: (context, provider, _) {
+          return ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              if (_celebratedTier == provider.tierIndex) ...[
+                _NewRankCard(
+                  provider: provider,
+                  onClose: () => setState(() => _celebratedTier = null),
+                ),
+                const SizedBox(height: 16),
+              ],
+              _RankCard(provider: provider),
+              const SizedBox(height: 16),
+              _WeeklyActivityCard(provider: provider),
+              if (provider.recentWins.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                _RecentWinsCard(wins: provider.recentWins),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  void _showClassPicker() {
+    showModalBottomSheet<void>(
+      context: context,
+      // Lets the sheet grow past 9/16 of the window, so all classes fit.
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (context) => const _ClassPickerSheet(),
+    );
+  }
+}
+
+/// Congratulates the user on reaching their current rank, with a close button
+/// that calls [onClose].
+class _NewRankCard extends StatelessWidget {
+  const _NewRankCard({required this.provider, required this.onClose});
+  final ProgressionProvider provider;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Card(
+      color: colorScheme.primaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 4, 8),
+        child: Row(
+          children: [
+            _RankCharacter(
+              rankClass: provider.rankClass,
+              gender: provider.rankGender,
+              tierIndex: provider.tierIndex,
+              height: 56,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                'Congratulations! You reached ${provider.rankTitle}!',
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                  color: colorScheme.onPrimaryContainer,
+                ),
+              ),
+            ),
+            IconButton(
+              icon: const Icon(Icons.close),
+              color: colorScheme.onPrimaryContainer,
+              tooltip: 'Close',
+              onPressed: onClose,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// --- Rank Card ---
+
+class _RankCard extends StatelessWidget {
+  const _RankCard({required this.provider});
+  final ProgressionProvider provider;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final nextMin = provider.nextMin;
+    final isMaxRank = nextMin == null;
+
+    return Card(
+      color: colorScheme.primaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          children: [
+            _RankCharacter(
+              rankClass: provider.rankClass,
+              gender: provider.rankGender,
+              tierIndex: provider.tierIndex,
+              height: 120,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              provider.rankTitle,
+              style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                color: colorScheme.onPrimaryContainer,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${provider.totalXp} XP',
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                color: colorScheme.onPrimaryContainer.withValues(alpha: 0.7),
+              ),
+            ),
+            const SizedBox(height: 16),
+            // Progress bar to next rank
+            if (!isMaxRank) ...[
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: LinearProgressIndicator(
+                  value: provider.rankProgress,
+                  minHeight: 12,
+                  backgroundColor: colorScheme.onPrimaryContainer.withValues(alpha: 0.15),
+                  valueColor: AlwaysStoppedAnimation<Color>(
+                    colorScheme.onPrimaryContainer.withValues(alpha: 0.6),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '${provider.totalXp - provider.currentMin} / ${nextMin - provider.currentMin} XP to next rank',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: colorScheme.onPrimaryContainer.withValues(alpha: 0.6),
+                ),
+              ),
+            ] else
+              Text(
+                'Max rank reached!',
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: colorScheme.onPrimaryContainer.withValues(alpha: 0.7),
+                  fontStyle: FontStyle.italic,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The character drawn for one rank of a class. Hidden from screen readers,
+/// since the rank or class title is always shown beside it.
+class _RankCharacter extends StatelessWidget {
+  const _RankCharacter({
+    required this.rankClass,
+    required this.gender,
+    required this.tierIndex,
+    required this.height,
+  });
+
+  final RankClass rankClass;
+  final RankGender gender;
+  final int tierIndex;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    return Image.asset(
+      RankConfig.characterAsset(rankClass, gender, tierIndex),
+      height: height,
+      // The images are 432x460. A fixed width keeps the layout still while
+      // one loads.
+      width: height * 432 / 460,
+      filterQuality: FilterQuality.medium,
+      gaplessPlayback: true,
+      excludeFromSemantics: true,
+    );
+  }
+}
+
+// --- Weekly Activity Card ---
+
+class _WeeklyActivityCard extends StatelessWidget {
+  const _WeeklyActivityCard({required this.provider});
+  final ProgressionProvider provider;
+
+  static const _dayLabels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final weekActiveDays = provider.weekActiveDays;
+    final dailyXp = provider.weeklyXp;
+    final maxCount = dailyXp.fold(0, (a, b) => a > b ? a : b);
+    final today = DateTime.now().weekday - 1; // 0=Mon
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'This Week',
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${provider.completedToday} completed today',
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+            if (weekActiveDays > 0)
+              Text(
+                'Active $weekActiveDays '
+                '${weekActiveDays == 1 ? 'day' : 'days'} this week',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+            const SizedBox(height: 16),
+            // Bar chart
+            SizedBox(
+              height: 120,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: List.generate(7, (i) {
+                  final count = dailyXp[i];
+                  final fraction = maxCount > 0 ? count / maxCount : 0.0;
+                  final isToday = i == today;
+
+                  return Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          if (count > 0)
+                            Text(
+                              '$count',
+                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                fontWeight: isToday ? FontWeight.bold : null,
+                              ),
+                            ),
+                          const SizedBox(height: 4),
+                          Flexible(
+                            child: FractionallySizedBox(
+                              heightFactor: fraction > 0 ? fraction.clamp(0.05, 1.0) : 0.05,
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: isToday
+                                      ? colorScheme.primary
+                                      : count > 0
+                                          ? colorScheme.primary.withValues(alpha: 0.5)
+                                          : colorScheme.surfaceContainerHighest,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              isToday ? 'Today' : _dayLabels[i],
+                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                fontWeight: isToday ? FontWeight.bold : null,
+                                color: isToday ? colorScheme.primary : null,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// --- Recent Wins Card ---
+
+/// Lists the latest tasks worked on or finished, with the XP each earned.
+/// The list scrolls inside the card, so a long one does not stretch the page.
+class _RecentWinsCard extends StatefulWidget {
+  const _RecentWinsCard({required this.wins});
+  final List<RecentWin> wins;
+
+  @override
+  State<_RecentWinsCard> createState() => _RecentWinsCardState();
+}
+
+class _RecentWinsCardState extends State<_RecentWinsCard> {
+  /// About three rows; the cut-off row at the bottom hints at more below.
+  static const _maxListHeight = 160.0;
+
+  final _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  /// The day of a win: "Today", "Yesterday", or a date such as "Jan 5".
+  String _dayLabel(BuildContext context, String date) {
+    final now = DateTime.now();
+    if (date == dateKeyFor(now)) return 'Today';
+    if (date == dateKeyFor(DateTime(now.year, now.month, now.day - 1))) {
+      return 'Yesterday';
+    }
+    return MaterialLocalizations.of(context)
+        .formatShortMonthDay(DateTime.parse(date));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Recent wins',
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 12),
+            ConstrainedBox(
+              key: const ValueKey('recent_wins_list'),
+              constraints: const BoxConstraints(maxHeight: _maxListHeight),
+              child: Scrollbar(
+                controller: _scrollController,
+                thumbVisibility: true,
+                child: ListView.separated(
+                  controller: _scrollController,
+                  shrinkWrap: true,
+                  // Keeps the XP amounts clear of the scrollbar.
+                  padding: const EdgeInsets.only(right: 12),
+                  itemCount: widget.wins.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 12),
+                  itemBuilder: (context, i) =>
+                      _buildWinRow(context, widget.wins[i]),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWinRow(BuildContext context, RecentWin win) {
+    final textTheme = Theme.of(context).textTheme;
+    final colorScheme = Theme.of(context).colorScheme;
+    return Row(
+      children: [
+        Icon(
+          win.finished ? Icons.check_circle : Icons.today,
+          size: 20,
+          color: colorScheme.primary,
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                win.taskName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: textTheme.bodyMedium,
+              ),
+              Text(
+                '${win.finished ? 'Finished' : 'Worked on'} · '
+                '${_dayLabel(context, win.date)}',
+                style: textTheme.bodySmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 12),
+        Text(
+          '+${win.xp} XP',
+          style: textTheme.labelMedium?.copyWith(color: colorScheme.primary),
+        ),
+      ],
+    );
+  }
+}
+
+// --- Class Picker Bottom Sheet ---
+
+/// Lets the user pick a class and gender. Taps only change the selection
+/// shown in the sheet; Save applies it. Closing the sheet discards it.
+class _ClassPickerSheet extends StatefulWidget {
+  const _ClassPickerSheet();
+
+  @override
+  State<_ClassPickerSheet> createState() => _ClassPickerSheetState();
+}
+
+class _ClassPickerSheetState extends State<_ClassPickerSheet> {
+  static const _classes = [
+    (
+      rankClass: RankClass.warrior,
+      title: 'Warrior',
+      description: 'Charges at the hardest task first and never backs down.',
+    ),
+    (
+      rankClass: RankClass.adventurer,
+      title: 'Adventurer',
+      description: 'Follows curiosity down every trail and always finds a way.',
+    ),
+    (
+      rankClass: RankClass.mage,
+      title: 'Mage',
+      description: 'Studies every puzzle, then makes the hard parts look like magic.',
+    ),
+  ];
+
+  late RankClass _selectedClass;
+  late RankGender _selectedGender;
+
+  @override
+  void initState() {
+    super.initState();
+    final provider = context.read<ProgressionProvider>();
+    _selectedClass = provider.rankClass;
+    _selectedGender = provider.rankGender;
+  }
+
+  void _save() {
+    final provider = context.read<ProgressionProvider>();
+    provider.setRankGender(_selectedGender);
+    provider.setRankClass(_selectedClass);
+    Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(24, 24, 24, 0),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Choose Your Character',
+                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Your character gains gear and powers as you earn XP. You can change it anytime.',
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 16),
+                  SegmentedButton<RankGender>(
+                    segments: const [
+                      ButtonSegment(value: RankGender.male, label: Text('Male')),
+                      ButtonSegment(value: RankGender.female, label: Text('Female')),
+                    ],
+                    selected: {_selectedGender},
+                    onSelectionChanged: (selected) =>
+                        setState(() => _selectedGender = selected.first),
+                  ),
+                  for (final option in _classes) ...[
+                    const SizedBox(height: 12),
+                    _ClassOption(
+                      rankClass: option.rankClass,
+                      gender: _selectedGender,
+                      title: option.title,
+                      description: option.description,
+                      isSelected: option.rankClass == _selectedClass,
+                      onTap: () =>
+                          setState(() => _selectedClass = option.rankClass),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          // Outside the scroll view, so Save is visible in a short window.
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+            child: SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: _save,
+                child: const Text('Save'),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ClassOption extends StatelessWidget {
+  const _ClassOption({
+    required this.rankClass,
+    required this.gender,
+    required this.title,
+    required this.description,
+    required this.isSelected,
+    required this.onTap,
+  });
+
+  /// The first rank whose character shows the class's full outfit.
+  static const _previewTier = 3;
+
+  final RankClass rankClass;
+  final RankGender gender;
+  final String title;
+  final String description;
+  final bool isSelected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return Card(
+      color: isSelected ? colorScheme.primaryContainer : null,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              _RankCharacter(
+                rankClass: rankClass,
+                gender: gender,
+                tierIndex: _previewTier,
+                height: 72,
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                        color: isSelected ? colorScheme.onPrimaryContainer : null,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      description,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: isSelected
+                            ? colorScheme.onPrimaryContainer.withValues(alpha: 0.7)
+                            : colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (isSelected)
+                Icon(Icons.check_circle, color: colorScheme.onPrimaryContainer),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
