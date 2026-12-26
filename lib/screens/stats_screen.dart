@@ -519,9 +519,9 @@ class _ClassPickerSheetState extends State<_ClassPickerSheet> {
   }
 
   void _save() {
-    final provider = context.read<ProgressionProvider>();
-    provider.setRankGender(_selectedGender);
-    provider.setRankClass(_selectedClass);
+    context
+        .read<ProgressionProvider>()
+        .setCharacter(_selectedClass, _selectedGender);
     Navigator.of(context).pop();
   }
 

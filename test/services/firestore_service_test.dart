@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:task_roulette/data/character_choice.dart';
+import 'package:task_roulette/data/xp_config.dart';
 import 'package:task_roulette/models/task.dart';
 import 'package:task_roulette/services/firestore_service.dart';
 
@@ -2888,6 +2890,62 @@ void main() {
           'sort_order': 4,
         },
       ]);
+    });
+  });
+
+  group('character', () {
+    const femaleMage = CharacterChoice(
+        rankClass: RankClass.mage, gender: RankGender.female, updatedAt: 42);
+
+    http.Response document(String rankClass) => http.Response(
+        json.encode({
+          'fields': {
+            'class': {'stringValue': rankClass},
+            'gender': {'stringValue': 'female'},
+            'updated_at': {'integerValue': '42'},
+          },
+        }),
+        200);
+
+    test('pushCharacter writes the class, gender and time', () async {
+      final rec = recordingClient((_) => http.Response('{}', 200));
+      await FirestoreService(client: rec.client)
+          .pushCharacter('u', 'tok', femaleMage);
+
+      final update = ((json.decode(rec.requests.single.body)
+          as Map)['writes'] as List).single['update'] as Map;
+      expect(update['name'], endsWith('/documents/users/u/settings/character'));
+      expect(update['fields'], {
+        'class': {'stringValue': 'mage'},
+        'gender': {'stringValue': 'female'},
+        'updated_at': {'integerValue': '42'},
+      });
+    });
+
+    test('pullCharacter reads it back', () async {
+      final rec = recordingClient((_) => document('mage'));
+      final choice = await FirestoreService(client: rec.client)
+          .pullCharacter('u', 'tok');
+
+      expect(rec.requests.single.url.path,
+          endsWith('/users/u/settings/character'));
+      expect(femaleMage.isSameCharacter(choice), isTrue);
+      expect(choice!.updatedAt, 42);
+    });
+
+    test('pullCharacter returns null when none was saved', () async {
+      final rec = recordingClient((_) => http.Response('', 404));
+      expect(
+          await FirestoreService(client: rec.client).pullCharacter('u', 'tok'),
+          isNull);
+    });
+
+    test('pullCharacter throws for a class from a newer app version',
+        () async {
+      final rec = recordingClient((_) => document('bard'));
+      await expectLater(
+          FirestoreService(client: rec.client).pullCharacter('u', 'tok'),
+          throwsA(isA<FirestoreException>()));
     });
   });
 

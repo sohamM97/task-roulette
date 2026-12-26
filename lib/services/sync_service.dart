@@ -3,6 +3,7 @@ import 'dart:io' show SocketException;
 import 'dart:ui' show VoidCallback;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
+import '../data/character_choice.dart';
 import '../data/database_helper.dart';
 import '../providers/auth_provider.dart';
 import '../utils/display_utils.dart';
@@ -90,6 +91,10 @@ class SyncService {
 
   /// The uid whose whole XP history this device has downloaded.
   static const _prefsKeyXpHistoryLoadedFor = 'sync_xp_history_loaded_for';
+
+  /// The `updatedAt` of the character that was last the same here and in the
+  /// cloud.
+  static const _prefsKeyCharacterSyncedAt = 'sync_character_synced_at';
   // The Today's 5 LWW timestamp is owned + stamped by DatabaseHelper (every
   // local save stamps it); we only read it here — see
   // [DatabaseHelper.prefsKeyTodaysFivePersistedAt].
@@ -578,6 +583,11 @@ class SyncService {
       // Push Today's 5 state (+ deadline suppressions so cross-device removals stick)
       await _pushTodaysFiveState(uid, idToken);
 
+      if (await _hasUnsyncedCharacter() &&
+          await _syncCharacter(uid, idToken)) {
+        _onDataChanged?.call();
+      }
+
       _authProvider.setSyncStatus(SyncStatus.synced);
       // CR-fix M-41: skip the next periodic pull because remote now matches what
       // THIS device pushed. Note this does NOT mean remote == local overall —
@@ -954,6 +964,8 @@ class SyncService {
         if (todaysFiveChanged) anyChange = true;
       }
 
+      if (await _syncCharacter(uid, idToken)) anyChange = true;
+
       // Update last sync timestamp. Rewind by the skew lookback so a lagging
       // writer's edits (updated_at stamped by a clock behind ours) aren't
       // skipped by the next delta pull — see [_deltaCursorLookback].
@@ -991,6 +1003,42 @@ class SyncService {
         _pendingPullFull = false;
         pull(fullPullOnOpen: full);
       }
+    }
+  }
+
+  /// Whether this device has a character that [_syncCharacter] has not handled.
+  Future<bool> _hasUnsyncedCharacter() async {
+    final local = await CharacterChoice.load();
+    final prefs = await SharedPreferences.getInstance();
+    return local != null &&
+        local.updatedAt != prefs.getInt(_prefsKeyCharacterSyncedAt);
+  }
+
+  /// Makes this device and the cloud agree on the user's character: the one
+  /// saved last wins, and on a tie the cloud's. Returns true if this device's
+  /// character changed.
+  ///
+  /// A failure is logged and not thrown, so it can't stop tasks and XP from
+  /// syncing. The next pull tries again.
+  Future<bool> _syncCharacter(String uid, String idToken) async {
+    try {
+      final remote = await _firestore.pullCharacter(uid, idToken);
+      // Read after the request, to include a choice saved while it ran.
+      final local = await CharacterChoice.load();
+      final prefs = await SharedPreferences.getInstance();
+      if (remote != null &&
+          (local == null || remote.updatedAt >= local.updatedAt)) {
+        await remote.save();
+        await prefs.setInt(_prefsKeyCharacterSyncedAt, remote.updatedAt);
+        return !remote.isSameCharacter(local);
+      }
+      if (local == null) return false;
+      await _firestore.pushCharacter(uid, idToken, local);
+      await prefs.setInt(_prefsKeyCharacterSyncedAt, local.updatedAt);
+      return false;
+    } catch (e) {
+      debugLog('SyncService: character sync failed: $e');
+      return false;
     }
   }
 

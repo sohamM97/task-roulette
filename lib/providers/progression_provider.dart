@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../data/character_choice.dart';
 import '../data/database_helper.dart';
 import '../data/xp_config.dart';
 
@@ -35,8 +36,6 @@ class ProgressionProvider extends ChangeNotifier {
   RankGender _rankGender = RankGender.male;
   RankGender get rankGender => _rankGender;
 
-  static const _rankClassKey = 'progression_rank_class';
-  static const _rankGenderKey = 'progression_rank_gender';
   static const _celebratedTierKey = 'progression_celebrated_tier';
 
   /// Whether the user has chosen a class yet (false = show class picker).
@@ -60,20 +59,13 @@ class ProgressionProvider extends ChangeNotifier {
   List<int> get weeklyXp => _weeklyXp;
   int get weekActiveDays => _weekActiveDays;
 
-  /// Initializes the progression system: loads the class choice and XP.
+  /// Loads the character and XP saved on this device. Call it at startup, and
+  /// again after a sync changed them.
   /// XP counts from the first launch with this feature; tasks done before
   /// it earn nothing.
   Future<void> init() async {
-    final prefs = await SharedPreferences.getInstance();
-
-    // Load class selection
-    final classIndex = prefs.getInt(_rankClassKey);
-    if (classIndex != null && classIndex >= 0 && classIndex < RankClass.values.length) {
-      _rankClass = RankClass.values[classIndex];
-      _classChosen = true;
-    }
-    _rankGender = RankGender.values.asNameMap()[prefs.getString(_rankGenderKey)]
-        ?? RankGender.male;
+    final choice = await CharacterChoice.load();
+    if (choice != null) _showCharacter(choice);
 
     await refresh();
   }
@@ -104,25 +96,24 @@ class ProgressionProvider extends ChangeNotifier {
     return tier;
   }
 
-  /// Sets the user's chosen class and persists it.
-  Future<void> setRankClass(RankClass rankClass) async {
-    _rankClass = rankClass;
-    _classChosen = true;
-    _updateRank();
+  /// Called after the user saves a character, so that it can be synced.
+  VoidCallback? onCharacterSaved;
 
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(_rankClassKey, rankClass.index);
-
+  /// Sets the user's character and saves it on this device.
+  Future<void> setCharacter(RankClass rankClass, RankGender gender) async {
+    final choice = await CharacterChoice.create(rankClass, gender);
+    final saved = choice.save();
+    _showCharacter(choice);
     notifyListeners();
+    await saved;
+    onCharacterSaved?.call();
   }
 
-  /// Sets the gender of the user's character and persists it.
-  Future<void> setRankGender(RankGender gender) async {
-    _rankGender = gender;
-    notifyListeners();
-
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_rankGenderKey, gender.name);
+  void _showCharacter(CharacterChoice choice) {
+    _rankClass = choice.rankClass;
+    _rankGender = choice.gender;
+    _classChosen = true;
+    _updateRank();
   }
 
   /// Awards XP for an action. Call this after task mutations.
