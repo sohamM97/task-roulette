@@ -266,6 +266,50 @@ void main() {
     });
   });
 
+  group('recently started list', () {
+    Future<List<String>> listed() async => [
+          for (final start in await db.getRecentlyStarted(limit: 20))
+            start.taskName,
+        ];
+
+    test('follows a task through start, finish, restore and stop', () async {
+      final id = await leaf();
+
+      await provider.startTask(id);
+      expect(await listed(), ['Leaf']);
+
+      await provider.completeTaskOnly(id);
+      expect(await listed(), isEmpty);
+
+      // Restoring the task keeps it in progress, with its start XP.
+      await provider.uncompleteTask(id);
+      expect(await listed(), ['Leaf']);
+
+      await provider.unstartTask(id);
+      expect(await listed(), isEmpty);
+    });
+
+    test('keeps a started task after "Done today" and its undo', () async {
+      final id = await leaf();
+      await provider.startTask(id);
+
+      await provider.markWorkedOn(id);
+      expect(await listed(), ['Leaf']);
+
+      await provider.unmarkWorkedOn(id);
+      expect(await listed(), ['Leaf']);
+    });
+
+    test('leaves out the automatic start of "Done today"', () async {
+      final id = await leaf();
+
+      await provider.markWorkedOnAndNavigateBack(id, alsoStart: true);
+
+      expect((await db.getTaskById(id))!.isStarted, isTrue);
+      expect(await listed(), isEmpty);
+    });
+  });
+
   test('XP on the day before does not change what a task earns', () async {
     // There is no streak bonus: a missed day must not cost any XP.
     final yesterday = DateTime.now().subtract(const Duration(days: 1));

@@ -47,6 +47,10 @@ class XpEventType {
 /// [finished] is true for "Done for good". [date] is in YYYY-MM-DD format.
 typedef RecentWin = ({String taskName, bool finished, int xp, String date});
 
+/// An in-progress task that earned start XP, as listed on the Stats tab.
+/// [date] is the day it was started, in YYYY-MM-DD format.
+typedef RecentStart = ({String taskName, int xp, String date});
+
 /// The three class paths a user can choose from.
 enum RankClass {
   warrior,

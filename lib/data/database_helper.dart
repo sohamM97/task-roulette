@@ -3924,6 +3924,36 @@ class DatabaseHelper {
     ];
   }
 
+  /// Returns the tasks in progress that earned start XP, newest first, at most
+  /// [limit]. Finished, skipped, stopped and deleted tasks are left out.
+  Future<List<RecentStart>> getRecentlyStarted({required int limit}) async {
+    final db = await database;
+    // Two devices that start one task on different days, before they sync,
+    // each add a start event for it. GROUP BY lists the task once. With MAX() in
+    // the query, SQLite takes xp_amount and date from the row that has the
+    // maximum: https://www.sqlite.org/lang_select.html#bareagg
+    final rows = await db.rawQuery('''
+      SELECT t.name, xe.xp_amount, xe.date, MAX(xe.created_at) AS latest_start
+      FROM xp_events xe
+      JOIN tasks t ON t.id = xe.task_id
+      WHERE xe.event_type = ?
+        AND t.started_at IS NOT NULL
+        AND t.completed_at IS NULL
+        AND t.skipped_at IS NULL
+      GROUP BY xe.task_id
+      ORDER BY latest_start DESC, xe.id DESC
+      LIMIT ?
+    ''', [XpEventType.taskStarted, limit]);
+    return [
+      for (final row in rows)
+        (
+          taskName: row['name'] as String,
+          xp: row['xp_amount'] as int,
+          date: row['date'] as String,
+        ),
+    ];
+  }
+
   /// Returns number of active days in the given week (0–7).
   Future<int> getWeekActiveDays(String mondayDate) async {
     final monday = DateTime.parse(mondayDate);

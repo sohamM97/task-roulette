@@ -85,9 +85,13 @@ class StatsScreenState extends State<StatsScreen>
               _RankCard(provider: provider),
               const SizedBox(height: 16),
               _WeeklyActivityCard(provider: provider),
-              if (provider.recentWins.isNotEmpty) ...[
+              if (provider.recentWins.isNotEmpty ||
+                  provider.recentlyStarted.isNotEmpty) ...[
                 const SizedBox(height: 16),
-                _RecentWinsCard(wins: provider.recentWins),
+                _RecentTasks(
+                  wins: provider.recentWins,
+                  started: provider.recentlyStarted,
+                ),
               ],
             ],
           );
@@ -362,19 +366,112 @@ class _WeeklyActivityCard extends StatelessWidget {
   }
 }
 
-// --- Recent Wins Card ---
+// --- Recent Wins and Recently Started Cards ---
 
-/// Lists the latest tasks worked on or finished, with the XP each earned.
-/// The list scrolls inside the card, so a long one does not stretch the page.
-class _RecentWinsCard extends StatefulWidget {
-  const _RecentWinsCard({required this.wins});
+/// One row of a [_RecentTasksCard]. [action] is "Finished", "Worked on" or
+/// "Started". [date] is in YYYY-MM-DD format.
+typedef _RecentTask = ({
+  IconData icon,
+  String taskName,
+  String action,
+  int xp,
+  String date,
+});
+
+/// Shows the "Recent wins" and "Recently started" cards side by side, or only
+/// one of them when the other has no tasks.
+class _RecentTasks extends StatelessWidget {
+  const _RecentTasks({required this.wins, required this.started});
   final List<RecentWin> wins;
+  final List<RecentStart> started;
+
+  /// Below this width, two cards side by side use compact rows.
+  static const _fullRowsMinWidth = 600.0;
 
   @override
-  State<_RecentWinsCard> createState() => _RecentWinsCardState();
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (started.isEmpty) return _winsCard(context, compact: false);
+        if (wins.isEmpty) return _startedCard(context, compact: false);
+        final compact = constraints.maxWidth < _fullRowsMinWidth;
+        // Gives both cards the height of the taller one.
+        return IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(child: _winsCard(context, compact: compact)),
+              Expanded(child: _startedCard(context, compact: compact)),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _winsCard(BuildContext context, {required bool compact}) {
+    return _RecentTasksCard(
+      title: 'Recent wins',
+      listKey: const ValueKey('recent_wins_list'),
+      accentColor: Theme.of(context).colorScheme.primary,
+      compact: compact,
+      tasks: [
+        for (final win in wins)
+          (
+            icon: win.finished ? Icons.check_circle : Icons.today,
+            taskName: win.taskName,
+            action: win.finished ? 'Finished' : 'Worked on',
+            xp: win.xp,
+            date: win.date,
+          ),
+      ],
+    );
+  }
+
+  Widget _startedCard(BuildContext context, {required bool compact}) {
+    return _RecentTasksCard(
+      title: 'Recently started',
+      listKey: const ValueKey('recently_started_list'),
+      // The colour and icon that mark in-progress tasks on the other tabs.
+      accentColor: Theme.of(context).colorScheme.tertiary,
+      compact: compact,
+      tasks: [
+        for (final start in started)
+          (
+            icon: Icons.play_circle_filled,
+            taskName: start.taskName,
+            action: 'Started',
+            xp: start.xp,
+            date: start.date,
+          ),
+      ],
+    );
+  }
 }
 
-class _RecentWinsCardState extends State<_RecentWinsCard> {
+/// Lists [tasks] with the XP each earned, drawing icons and XP in
+/// [accentColor]. The list scrolls inside the card, so a long one does not
+/// stretch the page. With [compact], the XP goes on the second line of a row
+/// and the icon alone shows the action, which leaves room for the task name.
+class _RecentTasksCard extends StatefulWidget {
+  const _RecentTasksCard({
+    required this.title,
+    required this.listKey,
+    required this.accentColor,
+    required this.compact,
+    required this.tasks,
+  });
+  final String title;
+  final Key listKey;
+  final Color accentColor;
+  final bool compact;
+  final List<_RecentTask> tasks;
+
+  @override
+  State<_RecentTasksCard> createState() => _RecentTasksCardState();
+}
+
+class _RecentTasksCardState extends State<_RecentTasksCard> {
   /// About three rows; the cut-off row at the bottom hints at more below.
   static const _maxListHeight = 160.0;
 
@@ -386,7 +483,7 @@ class _RecentWinsCardState extends State<_RecentWinsCard> {
     super.dispose();
   }
 
-  /// The day of a win: "Today", "Yesterday", or a date such as "Jan 5".
+  /// The day of a row: "Today", "Yesterday", or a date such as "Jan 5".
   String _dayLabel(BuildContext context, String date) {
     final now = DateTime.now();
     if (date == dateKeyFor(now)) return 'Today';
@@ -401,32 +498,38 @@ class _RecentWinsCardState extends State<_RecentWinsCard> {
   Widget build(BuildContext context) {
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.all(widget.compact ? 12 : 16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'Recent wins',
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.bold,
+            _fitInCompact(
+              Text(
+                widget.title,
+                style: (widget.compact
+                        ? Theme.of(context).textTheme.titleSmall
+                        : Theme.of(context).textTheme.titleMedium)
+                    ?.copyWith(fontWeight: FontWeight.bold),
               ),
             ),
             const SizedBox(height: 12),
             ConstrainedBox(
-              key: const ValueKey('recent_wins_list'),
+              key: widget.listKey,
               constraints: const BoxConstraints(maxHeight: _maxListHeight),
               child: Scrollbar(
                 controller: _scrollController,
                 thumbVisibility: true,
-                child: ListView.separated(
+                // A ListView would throw here: it does not support the
+                // IntrinsicHeight that _RecentTasks wraps two cards in.
+                child: SingleChildScrollView(
                   controller: _scrollController,
-                  shrinkWrap: true,
                   // Keeps the XP amounts clear of the scrollbar.
-                  padding: const EdgeInsets.only(right: 12),
-                  itemCount: widget.wins.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 12),
-                  itemBuilder: (context, i) =>
-                      _buildWinRow(context, widget.wins[i]),
+                  padding: EdgeInsets.only(right: widget.compact ? 8 : 12),
+                  child: Column(
+                    spacing: 12,
+                    children: [
+                      for (final task in widget.tasks) _buildRow(context, task),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -436,42 +539,62 @@ class _RecentWinsCardState extends State<_RecentWinsCard> {
     );
   }
 
-  Widget _buildWinRow(BuildContext context, RecentWin win) {
+  /// In a compact card, keeps [text] on one line by shrinking it if needed.
+  Widget _fitInCompact(Widget text) {
+    if (!widget.compact) return text;
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: text,
+    );
+  }
+
+  Widget _buildRow(BuildContext context, _RecentTask task) {
     final textTheme = Theme.of(context).textTheme;
-    final colorScheme = Theme.of(context).colorScheme;
+    final compact = widget.compact;
+    final day = _dayLabel(context, task.date);
+    final xpStyle =
+        textTheme.labelMedium?.copyWith(color: widget.accentColor);
     return Row(
       children: [
         Icon(
-          win.finished ? Icons.check_circle : Icons.today,
-          size: 20,
-          color: colorScheme.primary,
+          task.icon,
+          size: compact ? 18 : 20,
+          color: widget.accentColor,
+          semanticLabel: compact ? task.action : null,
         ),
-        const SizedBox(width: 12),
+        SizedBox(width: compact ? 6 : 12),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                win.taskName,
+                task.taskName,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: textTheme.bodyMedium,
               ),
-              Text(
-                '${win.finished ? 'Finished' : 'Worked on'} · '
-                '${_dayLabel(context, win.date)}',
-                style: textTheme.bodySmall?.copyWith(
-                  color: colorScheme.onSurfaceVariant,
+              _fitInCompact(
+                Text.rich(
+                  TextSpan(
+                    text: compact ? '$day · ' : '${task.action} · $day',
+                    children: [
+                      if (compact)
+                        TextSpan(text: '+${task.xp} XP', style: xpStyle),
+                    ],
+                  ),
+                  style: textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
                 ),
               ),
             ],
           ),
         ),
-        const SizedBox(width: 12),
-        Text(
-          '+${win.xp} XP',
-          style: textTheme.labelMedium?.copyWith(color: colorScheme.primary),
-        ),
+        if (!compact) ...[
+          const SizedBox(width: 12),
+          Text('+${task.xp} XP', style: xpStyle),
+        ],
       ],
     );
   }
