@@ -298,6 +298,10 @@ void main() {
     test('lists a task with two start events once, by the latest', () async {
       final report = await start('Report', '2026-01-05');
       await start('Taxes', '2026-01-05');
+      // Dates these two events before the next one, which could otherwise get
+      // the same created_at millisecond.
+      await (await db.database)
+          .rawUpdate('UPDATE xp_events SET created_at = id');
       await db.insertXpEvent(
           eventType: XpEventType.taskStarted,
           xpAmount: 10,

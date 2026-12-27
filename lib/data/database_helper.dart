@@ -3929,22 +3929,19 @@ class DatabaseHelper {
   Future<List<RecentStart>> getRecentlyStarted({required int limit}) async {
     final db = await database;
     // Two devices that start one task on different days, before they sync,
-    // each add a start event for it. The subquery picks the latest event, which
-    // lists the task once.
+    // each add a start event for it. GROUP BY lists the task once. With MAX() in
+    // the query, SQLite takes xp_amount and date from the row that has the
+    // maximum: https://www.sqlite.org/lang_select.html#bareagg
     final rows = await db.rawQuery('''
-      SELECT t.name, xe.xp_amount, xe.date
+      SELECT t.name, xe.xp_amount, xe.date, MAX(xe.created_at) AS latest_start
       FROM xp_events xe
       JOIN tasks t ON t.id = xe.task_id
-      WHERE xe.id = (
-          SELECT id FROM xp_events
-          WHERE task_id = t.id AND event_type = ?
-          ORDER BY created_at DESC, id DESC
-          LIMIT 1
-        )
+      WHERE xe.event_type = ?
         AND t.started_at IS NOT NULL
         AND t.completed_at IS NULL
         AND t.skipped_at IS NULL
-      ORDER BY xe.created_at DESC, xe.id DESC
+      GROUP BY xe.task_id
+      ORDER BY latest_start DESC, xe.id DESC
       LIMIT ?
     ''', [XpEventType.taskStarted, limit]);
     return [
