@@ -6,7 +6,7 @@ on:
   workflow_call:
 
 jobs:
-  analyze-and-test:
+  analyze:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -37,12 +37,33 @@ jobs:
       - name: Analyze
         run: flutter analyze --no-fatal-infos
 
-      - name: Test
-        run: flutter test
-
       # Seven AuthService tests skip unless a Firebase API key is defined at
       # build time. Any value works: the HTTP calls go to a MockClient. The key
       # is set for this file only, because other tests expect sign-in to be
       # unconfigured.
       - name: Test AuthService with a Firebase key
         run: flutter test --dart-define=FIREBASE_API_KEY=test-key test/services/auth_service_test.dart
+
+  # Each job runs a quarter of the tests in every file. Three screen test files
+  # take most of the time, so giving whole files to jobs would leave one job
+  # much slower than the others.
+  test:
+    strategy:
+      # A failing job does not cancel the others, so one run shows every
+      # failing test.
+      fail-fast: false
+      matrix:
+        # --total-shards below must equal the number of entries here.
+        shard: [0, 1, 2, 3]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - run: flutter pub get
+
+      - name: Test
+        run: flutter test --total-shards=4 --shard-index=${{ matrix.shard }}
