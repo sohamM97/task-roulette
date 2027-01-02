@@ -3875,30 +3875,19 @@ class DatabaseHelper {
     return weekCounts;
   }
 
-  /// Returns daily XP sums for a week (Mon–Sun).
-  /// [mondayDate] is the Monday in YYYY-MM-DD format.
-  /// Returns a list of 7 ints (index 0 = Monday).
-  Future<List<int>> getXpForWeek(String mondayDate) async {
-    final monday = DateTime.parse(mondayDate);
-    final sunday = monday.add(const Duration(days: 6));
-    final sundayDate = _dateKey(sunday);
-
+  /// Returns the XP earned on each day that has XP events, oldest day first.
+  /// Keys are dates in YYYY-MM-DD format, for example {'2026-03-30': 30}.
+  Future<Map<String, int>> getXpByDay() async {
     final db = await database;
     final rows = await db.rawQuery('''
       SELECT date, SUM(xp_amount) AS total
       FROM xp_events
-      WHERE date >= ? AND date <= ?
       GROUP BY date
       ORDER BY date ASC
-    ''', [mondayDate, sundayDate]);
-
-    final weekXp = List.filled(7, 0);
-    for (final row in rows) {
-      final date = DateTime.parse(row['date'] as String);
-      final dayIndex = date.weekday - 1; // Monday=0, Sunday=6
-      weekXp[dayIndex] = (row['total'] as int?) ?? 0;
-    }
-    return weekXp;
+    ''');
+    return {
+      for (final row in rows) row['date'] as String: row['total'] as int,
+    };
   }
 
   /// Returns the latest "Done today" and "Done for good" actions that earned
@@ -3952,20 +3941,6 @@ class DatabaseHelper {
           date: row['date'] as String,
         ),
     ];
-  }
-
-  /// Returns number of active days in the given week (0–7).
-  Future<int> getWeekActiveDays(String mondayDate) async {
-    final monday = DateTime.parse(mondayDate);
-    final sundayDate = _dateKey(monday.add(const Duration(days: 6)));
-
-    final db = await database;
-    final result = await db.rawQuery('''
-      SELECT COUNT(DISTINCT date) AS cnt
-      FROM xp_events
-      WHERE date >= ? AND date <= ?
-    ''', [mondayDate, sundayDate]);
-    return (result.first['cnt'] as int?) ?? 0;
   }
 
   /// Returns all XP events that have sync_ids (for Firestore push).

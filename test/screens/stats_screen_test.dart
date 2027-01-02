@@ -9,7 +9,8 @@ import 'package:task_roulette/models/task.dart';
 import 'package:task_roulette/providers/progression_provider.dart';
 import 'package:task_roulette/providers/theme_provider.dart';
 import 'package:task_roulette/screens/stats_screen.dart';
-import 'package:task_roulette/utils/display_utils.dart' show todayDateKey;
+import 'package:task_roulette/utils/display_utils.dart'
+    show dateKeyFor, todayDateKey;
 import '../helpers/async_pump.dart';
 
 void main() {
@@ -71,6 +72,115 @@ void main() {
       await pumpStats(tester);
 
       expect(find.text('15'), findsOneWidget);
+    });
+
+    /// Earns 15 XP today, 25 XP a week ago and 35 XP three weeks ago.
+    Future<void> earnOverFourWeeks(WidgetTester tester) =>
+        tester.runAsync(() async {
+          final now = DateTime.now();
+          for (final (weeksAgo, xp) in [(0, 15), (1, 25), (3, 35)]) {
+            await db.insertXpEvent(
+              eventType: XpEventType.workedOn,
+              xpAmount: xp,
+              date: dateKeyFor(
+                  DateTime(now.year, now.month, now.day - 7 * weeksAgo)),
+            );
+          }
+        });
+
+    testWidgets('steps through the weeks with the arrows', (tester) async {
+      await useTallWindow(tester);
+      await earnOverFourWeeks(tester);
+      await pumpStats(tester);
+      IconButton arrow(String tooltip) => tester.widget<IconButton>(
+          find.widgetWithIcon(
+              IconButton,
+              tooltip == 'Previous week'
+                  ? Icons.chevron_left
+                  : Icons.chevron_right));
+      Future<void> tapArrow(String tooltip) async {
+        await tester.tap(find.byTooltip(tooltip));
+        await tester.pumpAndSettle();
+      }
+
+      expect(find.text('This Week'), findsOneWidget);
+      expect(arrow('Next week').onPressed, isNull);
+
+      await tapArrow('Previous week');
+      expect(find.text('Last Week'), findsOneWidget);
+      expect(find.text('25 XP earned'), findsOneWidget);
+      expect(find.text('Active 1 day'), findsOneWidget);
+      expect(find.text('25'), findsOneWidget);
+      expect(find.text('15'), findsNothing);
+      expect(find.text('Today'), findsNothing);
+      expect(find.textContaining('completed today'), findsNothing);
+
+      // A week without XP between two weeks with XP is not skipped.
+      await tapArrow('Previous week');
+      expect(find.text('0 XP earned'), findsOneWidget);
+
+      await tapArrow('Previous week');
+      expect(find.text('35 XP earned'), findsOneWidget);
+      expect(arrow('Previous week').onPressed, isNull);
+
+      await tapArrow('Next week');
+      await tapArrow('Next week');
+      await tapArrow('Next week');
+      expect(find.text('This Week'), findsOneWidget);
+    });
+
+    testWidgets('slides between weeks with a swipe', (tester) async {
+      await useTallWindow(tester);
+      await earnOverFourWeeks(tester);
+      await pumpStats(tester);
+      final chart = find.byKey(const ValueKey('weekly_chart'));
+
+      await tester.fling(chart, const Offset(200, 0), 1000);
+      await tester.pumpAndSettle();
+      expect(find.text('Last Week'), findsOneWidget);
+
+      await tester.fling(chart, const Offset(-200, 0), 1000);
+      await tester.pumpAndSettle();
+      expect(find.text('This Week'), findsOneWidget);
+    });
+
+    testWidgets('has no arrows while this week is the only one',
+        (tester) async {
+      await pumpStats(tester);
+
+      expect(find.text('This Week'), findsOneWidget);
+      expect(find.byTooltip('Previous week'), findsNothing);
+      expect(find.byTooltip('Next week'), findsNothing);
+    });
+  });
+
+  group('level number', () {
+    Future<void> earn(WidgetTester tester, int xp) => tester.runAsync(() =>
+        db.insertXpEvent(
+            eventType: XpEventType.workedOn,
+            xpAmount: xp,
+            date: todayDateKey()));
+
+    testWidgets('is 1 before any XP is earned', (tester) async {
+      await pumpStats(tester);
+
+      expect(find.text('Level 1'), findsOneWidget);
+    });
+
+    testWidgets('goes up with the rank', (tester) async {
+      await earn(tester, 300);
+      await pumpStats(tester);
+
+      expect(find.text('Level 3'), findsOneWidget);
+      expect(find.text('Pathfinder'), findsOneWidget);
+    });
+
+    testWidgets('is 8 at the top rank', (tester) async {
+      await earn(tester, 12000);
+      await pumpStats(tester);
+
+      expect(find.text('Level 8'), findsOneWidget);
+      expect(find.text('Max rank reached!'), findsOneWidget);
     });
   });
 

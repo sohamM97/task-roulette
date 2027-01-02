@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../data/character_choice.dart';
 import '../data/database_helper.dart';
 import '../data/xp_config.dart';
+import '../utils/display_utils.dart' show dateKeyFor;
 
 /// Manages XP, rank, recent wins, and weekly stats for the progression system.
 ///
@@ -37,6 +38,11 @@ class ProgressionProvider extends ChangeNotifier {
   RankGender get rankGender => _rankGender;
 
   static const _celebratedTierKey = 'progression_celebrated_tier';
+  int _celebratedTier = 0;
+
+  /// Whether the user has reached a rank that the Stats tab has not
+  /// celebrated yet.
+  bool get hasNewRank => _tierIndex > _celebratedTier;
 
   /// Whether the user has chosen a class yet (false = show class picker).
   bool _classChosen = false;
@@ -57,12 +63,11 @@ class ProgressionProvider extends ChangeNotifier {
   int _completedToday = 0;
   int get completedToday => _completedToday;
 
-  List<int> _weeklyXp = List.filled(7, 0);
-  int _weekActiveDays = 0;
+  List<WeekXp> _weeks = _groupByWeek(const {});
 
-  /// XP earned on each day of this week, Monday first.
-  List<int> get weeklyXp => _weeklyXp;
-  int get weekActiveDays => _weekActiveDays;
+  /// Every week from this one back to the first with XP, newest first. Weeks
+  /// without XP in between are included. Never empty.
+  List<WeekXp> get weeks => _weeks;
 
   /// Loads the character and XP saved on this device. Call it at startup, and
   /// again after a sync changed them.
@@ -77,17 +82,18 @@ class ProgressionProvider extends ChangeNotifier {
 
   /// Reloads all progression data from the database.
   Future<void> refresh() async {
+    final prefs = await SharedPreferences.getInstance();
+    _celebratedTier = prefs.getInt(_celebratedTierKey) ?? 0;
     _totalXp = await _db.getTotalXp();
     _updateRank();
 
     _recentWins = await _db.getRecentWins(limit: _recentLimit);
     _recentlyStarted = await _db.getRecentlyStarted(limit: _recentLimit);
 
-    final monday = _currentMonday();
-    final completions = await _db.getCompletionsForWeek(monday);
+    final completions =
+        await _db.getCompletionsForWeek(dateKeyFor(_currentMonday()));
     _completedToday = completions[DateTime.now().weekday - 1];
-    _weeklyXp = await _db.getXpForWeek(monday);
-    _weekActiveDays = await _db.getWeekActiveDays(monday);
+    _weeks = _groupByWeek(await _db.getXpByDay());
 
     notifyListeners();
   }
@@ -98,7 +104,9 @@ class ProgressionProvider extends ChangeNotifier {
       return null;
     }
     final tier = _tierIndex;
+    _celebratedTier = tier;
     await prefs.setInt(_celebratedTierKey, tier);
+    notifyListeners();
     return tier;
   }
 
@@ -153,12 +161,32 @@ class ProgressionProvider extends ChangeNotifier {
         '${now.day.toString().padLeft(2, '0')}';
   }
 
-  /// Returns YYYY-MM-DD for the Monday of the current week.
-  static String _currentMonday() {
+  /// Returns midnight on the Monday of the current week.
+  static DateTime _currentMonday() {
     final now = DateTime.now();
-    final monday = now.subtract(Duration(days: now.weekday - 1));
-    return '${monday.year.toString().padLeft(4, '0')}-'
-        '${monday.month.toString().padLeft(2, '0')}-'
-        '${monday.day.toString().padLeft(2, '0')}';
+    return DateTime(now.year, now.month, now.day - now.weekday + 1);
+  }
+
+  /// Builds [weeks] from [xpByDay], which has the oldest day first.
+  static List<WeekXp> _groupByWeek(Map<String, int> xpByDay) {
+    final weeks = <WeekXp>[];
+    var monday = _currentMonday();
+    while (true) {
+      // DateTime(year, month, day + n) stays at midnight when the clocks
+      // change; adding a Duration of n days does not.
+      final days = [
+        for (var i = 0; i < 7; i++)
+          dateKeyFor(DateTime(monday.year, monday.month, monday.day + i)),
+      ];
+      weeks.add((
+        monday: monday,
+        dailyXp: [for (final day in days) xpByDay[day] ?? 0],
+        activeDays: days.where(xpByDay.containsKey).length,
+      ));
+      if (xpByDay.isEmpty || xpByDay.keys.first.compareTo(days.first) >= 0) {
+        return weeks;
+      }
+      monday = DateTime(monday.year, monday.month, monday.day - 7);
+    }
   }
 }

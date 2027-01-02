@@ -6,8 +6,10 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:task_roulette/data/database_helper.dart';
 import 'package:task_roulette/main.dart';
 import 'package:task_roulette/models/task.dart';
+import 'package:task_roulette/providers/progression_provider.dart';
 import 'package:task_roulette/providers/task_provider.dart';
-import 'package:task_roulette/utils/display_utils.dart' show todayDateKey;
+import 'package:task_roulette/utils/display_utils.dart'
+    show dateKeyFor, todayDateKey;
 
 import '../helpers/async_pump.dart';
 
@@ -171,10 +173,105 @@ void main() {
 
       await selectDestination(tester, statsTab);
       expect(banner, findsOneWidget);
+      expect(find.text('Congratulations! You reached Level 2: Squire!'),
+          findsOneWidget);
 
       await selectDestination(tester, 0);
       await selectDestination(tester, statsTab);
       expect(banner, findsNothing);
+    });
+
+    testWidgets('a swipe on the Stats chart changes the week, not the tab',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({'progression_rank_class': 0});
+      // The chart shows this week alone until an earlier week has XP.
+      final now = DateTime.now();
+      await tester.runAsync(() => DatabaseHelper().insertXpEvent(
+        eventType: 'worked_on',
+        xpAmount: 10,
+        date: dateKeyFor(DateTime(now.year, now.month, now.day - 7)),
+      ));
+      await pumpApp(tester);
+      await selectDestination(tester, statsTab);
+      await tester.pumpAndSettle();
+      final chart = find.byKey(const ValueKey('weekly_chart'));
+      await tester.ensureVisible(chart);
+      await tester.pumpAndSettle();
+      int selectedTab() => tester
+          .widget<NavigationBar>(find.byType(NavigationBar))
+          .selectedIndex;
+
+      await tester.fling(chart, const Offset(200, 0), 1000);
+      await tester.pumpAndSettle();
+      expect(find.text('Last Week'), findsOneWidget);
+      expect(selectedTab(), statsTab);
+
+      // The first week with XP: there is no earlier one to slide to.
+      await tester.fling(chart, const Offset(200, 0), 1000);
+      await tester.pumpAndSettle();
+      expect(find.text('Last Week'), findsOneWidget);
+      expect(selectedTab(), statsTab);
+    });
+
+    testWidgets('a dot marks the Stats tab from a level-up until it is opened',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({'progression_rank_class': 0});
+      await pumpApp(tester);
+      bool dotShown() => tester
+          .widget<Badge>(find.ancestor(
+            of: find.byIcon(Icons.bar_chart_outlined),
+            matching: find.byType(Badge),
+          ))
+          .isLabelVisible;
+      Future<void> earn(String eventType, int xp) async {
+        final progression = tester
+            .element(find.byType(NavigationBar))
+            .read<ProgressionProvider>();
+        await tester.runAsync(() => DatabaseHelper().insertXpEvent(
+          eventType: eventType,
+          xpAmount: xp,
+          date: todayDateKey(),
+        ));
+        // Not awaited: it only finishes while the test pumps.
+        progression.refresh();
+        await pumpAsync(tester, rounds: 20);
+      }
+
+      await earn('worked_on', 99);
+      expect(dotShown(), isFalse);
+
+      await earn('task_started', 1);
+      expect(dotShown(), isTrue);
+
+      await selectDestination(tester, statsTab);
+      await selectDestination(tester, 0);
+      expect(dotShown(), isFalse);
+    });
+
+    // Bug: closing the message moved the chart back to this week.
+    testWidgets('closing the new-rank card keeps the week being shown',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(411, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      SharedPreferences.setMockInitialValues({'progression_rank_class': 0});
+      final now = DateTime.now();
+      await tester.runAsync(() => DatabaseHelper().insertXpEvent(
+        eventType: 'worked_on',
+        xpAmount: 100,
+        date: dateKeyFor(DateTime(now.year, now.month, now.day - 7)),
+      ));
+      await pumpApp(tester);
+      await selectDestination(tester, statsTab);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Previous week'));
+      await tester.pumpAndSettle();
+      expect(find.text('Last Week'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Congratulations!'), findsNothing);
+      expect(find.text('Last Week'), findsOneWidget);
     });
 
     // Bug: the message had no close button and stayed until the user left Stats.

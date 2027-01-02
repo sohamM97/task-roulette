@@ -5,11 +5,25 @@ description: Manual Test Checklist. Use when generating manual test instructions
 
 # Manual Test Checklist
 
-Generate a checklist of manual tests the user should run for recent changes.
+Generate a checklist of manual tests for recent changes. Either the user runs it, or Claude does.
 
 ## Arguments
 
 - Optional: description of what changed (e.g. "normalization in Today's 5"). If omitted, infer from recent git diff or conversation context.
+- Optional: who runs the tests, e.g. "you run them" or "I'll do it". If given, skip the question below.
+
+## Who runs the tests — ask first
+
+Ask with `AskUserQuestion` before writing the checklist:
+
+- **Claude runs them** — Claude tests a separate web copy of the app in headless Chrome, then reports. The user gets only the tests Claude could not settle. The user's running app and database are not touched.
+- **I'll run them** — Claude presents the checklist one section at a time, as described in the rest of this file.
+
+Recommend one, with the reason from this change. Lean towards Claude for taps, text, counts, layout and themes. Lean towards the user when the change is mostly about feel (gestures, animation timing), Android or Linux behaviour, or sync.
+
+If Claude runs them, read [claude-runs.md](claude-runs.md) and follow it. Steps 1–7 below still decide what to test, but the rules on `/cleardb`, batching by section and waiting for the user's results apply only when the user runs the tests.
+
+A background agent cannot ask the user. If `/test-suite` started this skill, the main session asks the question and passes the answer on.
 
 ## Workflow
 

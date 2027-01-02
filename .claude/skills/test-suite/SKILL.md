@@ -9,6 +9,8 @@ Run `/add-auto-tests` and `/manual-test` in parallel for the current changes.
 
 ## Workflow
 
+First ask the user who runs the manual tests, as described under "Who runs the tests" in the [manual-test skill](../manual-test/SKILL.md), and pass the answer to the manual test agent. A background agent cannot ask. If Claude runs them, the agent returns a report instead of a checklist: skip "Presentation timing" below, and show the report when it arrives.
+
 Launch both skills simultaneously using the Agent tool, **always in the background** (`run_in_background: true`):
 1. **Test generation agent** — runs `/add-auto-tests` with the `last` argument. **Important:** Tell the agent to look at the current branch's changes (both committed and uncommitted) compared to `main`, NOT other branches.
 2. **Manual test agent** — runs `/manual-test`

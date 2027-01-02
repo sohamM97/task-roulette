@@ -8,6 +8,7 @@ import 'package:task_roulette/data/database_helper.dart';
 import 'package:task_roulette/data/xp_config.dart';
 import 'package:task_roulette/models/task.dart';
 import 'package:task_roulette/providers/progression_provider.dart';
+import 'package:task_roulette/utils/display_utils.dart' show dateKeyFor;
 
 void main() {
   late DatabaseHelper db;
@@ -177,6 +178,24 @@ void main() {
       expect(await provider.takeUncelebratedTier(isVisible: () => true), 1);
     });
 
+    test('hasNewRank lasts from a rank-up until it is celebrated', () async {
+      expect(provider.hasNewRank, isFalse);
+      await provider.awardXp(XpEventType.todaysFiveComplete, 100);
+      expect(provider.hasNewRank, isTrue);
+
+      // Still uncelebrated after reopening the app.
+      final reopened = ProgressionProvider();
+      addTearDown(reopened.dispose);
+      await reopened.init();
+      expect(reopened.hasNewRank, isTrue);
+
+      var notified = false;
+      reopened.addListener(() => notified = true);
+      await reopened.takeUncelebratedTier(isVisible: () => true);
+      expect(reopened.hasNewRank, isFalse);
+      expect(notified, isTrue);
+    });
+
     test('remembers a celebrated tier after reopening the app', () async {
       await provider.awardXp(XpEventType.todaysFiveComplete, 100);
       expect(await provider.takeUncelebratedTier(isVisible: () => true), 1);
@@ -210,8 +229,36 @@ void main() {
   group('weekly stats', () {
     // Baseline: fresh provider has zero weekly data
     test('starts with zero weekly data', () {
-      expect(provider.weeklyXp, List.filled(7, 0));
-      expect(provider.weekActiveDays, 0);
+      expect(provider.weeks, hasLength(1));
+      expect(provider.weeks.single.dailyXp, List.filled(7, 0));
+      expect(provider.weeks.single.activeDays, 0);
+    });
+
+    test('lists every week since the first XP, newest first', () async {
+      final now = DateTime.now();
+      final monday = DateTime(now.year, now.month, now.day - now.weekday + 1);
+      DateTime day(int offset) =>
+          DateTime(monday.year, monday.month, monday.day + offset);
+      // The Sunday of last week, and the Monday and Wednesday of the week
+      // three weeks ago.
+      for (final (offset, xp) in [(-1, 10), (-21, 20), (-19, 5)]) {
+        await db.insertXpEvent(
+          eventType: XpEventType.workedOn,
+          xpAmount: xp,
+          date: dateKeyFor(day(offset)),
+        );
+      }
+      await provider.refresh();
+
+      expect(provider.weeks.map((w) => w.monday),
+          [day(0), day(-7), day(-14), day(-21)]);
+      expect(provider.weeks.map((w) => w.dailyXp), [
+        List.filled(7, 0),
+        [0, 0, 0, 0, 0, 0, 10],
+        List.filled(7, 0),
+        [20, 0, 5, 0, 0, 0, 0],
+      ]);
+      expect(provider.weeks.map((w) => w.activeDays), [0, 1, 0, 2]);
     });
   });
 }

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../data/xp_config.dart';
@@ -84,7 +86,12 @@ class StatsScreenState extends State<StatsScreen>
               ],
               _RankCard(provider: provider),
               const SizedBox(height: 16),
-              _WeeklyActivityCard(provider: provider),
+              _WeeklyActivityCard(
+                // Keeps the week being shown when the new-rank card above is
+                // closed, which moves this card up in the list.
+                key: const ValueKey('weekly_activity_card'),
+                provider: provider,
+              ),
               if (provider.recentWins.isNotEmpty ||
                   provider.recentlyStarted.isNotEmpty) ...[
                 const SizedBox(height: 16),
@@ -136,7 +143,8 @@ class _NewRankCard extends StatelessWidget {
             const SizedBox(width: 12),
             Expanded(
               child: Text(
-                'Congratulations! You reached ${provider.rankTitle}!',
+                'Congratulations! You reached '
+                'Level ${provider.tierIndex + 1}: ${provider.rankTitle}!',
                 style: Theme.of(context).textTheme.titleMedium?.copyWith(
                   color: colorScheme.onPrimaryContainer,
                 ),
@@ -180,6 +188,13 @@ class _RankCard extends StatelessWidget {
               height: 120,
             ),
             const SizedBox(height: 8),
+            Text(
+              // Tiers are numbered from 0, levels from 1.
+              'Level ${provider.tierIndex + 1}',
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                color: colorScheme.onPrimaryContainer.withValues(alpha: 0.7),
+              ),
+            ),
             Text(
               provider.rankTitle,
               style: Theme.of(context).textTheme.headlineMedium?.copyWith(
@@ -262,19 +277,62 @@ class _RankCharacter extends StatelessWidget {
 
 // --- Weekly Activity Card ---
 
-class _WeeklyActivityCard extends StatelessWidget {
-  const _WeeklyActivityCard({required this.provider});
+/// Charts the XP of one week at a time. A swipe on the chart or the arrows
+/// beside the title move to an earlier or later week.
+class _WeeklyActivityCard extends StatefulWidget {
+  const _WeeklyActivityCard({super.key, required this.provider});
   final ProgressionProvider provider;
 
-  static const _dayLabels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  @override
+  State<_WeeklyActivityCard> createState() => _WeeklyActivityCardState();
+}
+
+class _WeeklyActivityCardState extends State<_WeeklyActivityCard> {
+  final _pageController = PageController();
+
+  /// The week being shown, counted back from this week, which is 0.
+  int _weeksAgo = 0;
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  void _slideTo(int weeksAgo) {
+    _pageController.animateToPage(
+      weeksAgo,
+      duration: const Duration(milliseconds: 250),
+      curve: Curves.easeInOut,
+    );
+  }
+
+  /// "This Week", "Last Week", or dates such as "Dec 14 – Dec 20", followed by
+  /// the year when the week ended in an earlier one.
+  String _title(BuildContext context, int weeksAgo, DateTime monday) {
+    if (weeksAgo == 0) return 'This Week';
+    if (weeksAgo == 1) return 'Last Week';
+    final sunday = DateTime(monday.year, monday.month, monday.day + 6);
+    final localizations = MaterialLocalizations.of(context);
+    final dates = '${localizations.formatShortMonthDay(monday)} – '
+        '${localizations.formatShortMonthDay(sunday)}';
+    return sunday.year == DateTime.now().year
+        ? dates
+        : '$dates, ${sunday.year}';
+  }
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final weekActiveDays = provider.weekActiveDays;
-    final dailyXp = provider.weeklyXp;
-    final maxCount = dailyXp.fold(0, (a, b) => a > b ? a : b);
-    final today = DateTime.now().weekday - 1; // 0=Mon
+    final textTheme = Theme.of(context).textTheme;
+    final weeks = widget.provider.weeks;
+    // A sync or an undo can remove the week being shown.
+    final weeksAgo = math.min(_weeksAgo, weeks.length - 1);
+    final week = weeks[weeksAgo];
+    final isThisWeek = weeksAgo == 0;
+    final hasPastWeeks = weeks.length > 1;
+    final activeDays =
+        'Active ${week.activeDays} ${week.activeDays == 1 ? 'day' : 'days'}'
+        '${isThisWeek ? ' this week' : ''}';
 
     return Card(
       child: Padding(
@@ -282,86 +340,146 @@ class _WeeklyActivityCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'This Week',
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              '${provider.completedToday} completed today',
-              style: Theme.of(context).textTheme.bodyMedium,
-            ),
-            if (weekActiveDays > 0)
-              Text(
-                'Active $weekActiveDays '
-                '${weekActiveDays == 1 ? 'day' : 'days'} this week',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: colorScheme.onSurfaceVariant,
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _title(context, weeksAgo, week.monday),
+                        style: textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        isThisWeek
+                            ? '${widget.provider.completedToday} completed today'
+                            : '${week.dailyXp.fold(0, (a, b) => a + b)} XP earned',
+                        style: textTheme.bodyMedium,
+                      ),
+                      // An empty line keeps the card's height the same when
+                      // sliding to a week without XP.
+                      if (week.activeDays > 0 || hasPastWeeks)
+                        Text(
+                          week.activeDays > 0 ? activeDays : '',
+                          style: textTheme.bodySmall?.copyWith(
+                            color:
+                                Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
-              ),
+                if (hasPastWeeks) ...[
+                  IconButton(
+                    icon: const Icon(Icons.chevron_left),
+                    tooltip: 'Previous week',
+                    onPressed: weeksAgo < weeks.length - 1
+                        ? () => _slideTo(weeksAgo + 1)
+                        : null,
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.chevron_right),
+                    tooltip: 'Next week',
+                    onPressed:
+                        isThisWeek ? null : () => _slideTo(weeksAgo - 1),
+                  ),
+                ],
+              ],
+            ),
             const SizedBox(height: 16),
-            // Bar chart
             SizedBox(
               height: 120,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: List.generate(7, (i) {
-                  final count = dailyXp[i];
-                  final fraction = maxCount > 0 ? count / maxCount : 0.0;
-                  final isToday = i == today;
-
-                  return Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          if (count > 0)
-                            Text(
-                              '$count',
-                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                fontWeight: isToday ? FontWeight.bold : null,
-                              ),
-                            ),
-                          const SizedBox(height: 4),
-                          Flexible(
-                            child: FractionallySizedBox(
-                              heightFactor: fraction > 0 ? fraction.clamp(0.05, 1.0) : 0.05,
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  color: isToday
-                                      ? colorScheme.primary
-                                      : count > 0
-                                          ? colorScheme.primary.withValues(alpha: 0.5)
-                                          : colorScheme.surfaceContainerHighest,
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              isToday ? 'Today' : _dayLabels[i],
-                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                fontWeight: isToday ? FontWeight.bold : null,
-                                color: isToday ? colorScheme.primary : null,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                }),
+              child: PageView.builder(
+                key: const ValueKey('weekly_chart'),
+                controller: _pageController,
+                // Puts earlier weeks to the left of later ones.
+                reverse: true,
+                itemCount: weeks.length,
+                onPageChanged: (page) => setState(() => _weeksAgo = page),
+                itemBuilder: (context, page) => _WeekBars(
+                  dailyXp: weeks[page].dailyXp,
+                  // 0 is Monday.
+                  today: page == 0 ? DateTime.now().weekday - 1 : null,
+                ),
               ),
             ),
           ],
         ),
       ),
+    );
+  }
+}
+
+/// A bar for each day of a week, Monday first, with the day's XP above it.
+/// The bar at index [today] is highlighted; it is null for a past week.
+class _WeekBars extends StatelessWidget {
+  const _WeekBars({required this.dailyXp, required this.today});
+  final List<int> dailyXp;
+  final int? today;
+
+  static const _dayLabels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final maxCount = dailyXp.fold(0, (a, b) => a > b ? a : b);
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: List.generate(7, (i) {
+        final count = dailyXp[i];
+        final fraction = maxCount > 0 ? count / maxCount : 0.0;
+        final isToday = i == today;
+
+        return Expanded(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (count > 0)
+                  Text(
+                    '$count',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      fontWeight: isToday ? FontWeight.bold : null,
+                    ),
+                  ),
+                const SizedBox(height: 4),
+                Flexible(
+                  child: FractionallySizedBox(
+                    heightFactor: fraction > 0 ? fraction.clamp(0.05, 1.0) : 0.05,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: isToday
+                            ? colorScheme.primary
+                            : count > 0
+                                ? colorScheme.primary.withValues(alpha: 0.5)
+                                : colorScheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    isToday ? 'Today' : _dayLabels[i],
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      fontWeight: isToday ? FontWeight.bold : null,
+                      color: isToday ? colorScheme.primary : null,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      }),
     );
   }
 }

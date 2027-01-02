@@ -165,6 +165,17 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         child: Icon(icon),
       );
 
+  /// Shows [icon] with a dot on it while a new level waits to be seen on
+  /// Stats, or [icon] alone.
+  Widget _withNewLevelDot(IconData icon) =>
+      Selector<ProgressionProvider, bool>(
+        selector: (_, progression) => progression.hasNewRank,
+        builder: (_, hasNewRank, _) => Badge(
+          isLabelVisible: hasNewRank,
+          child: Icon(icon, semanticLabel: hasNewRank ? 'New level' : null),
+        ),
+      );
+
   // Disabled with notification handling. Restore alongside the call sites
   // above and in [dispose] if/when notifications are re-enabled.
   // void _navigateToToday() {
@@ -324,9 +335,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             selectedIcon: Icon(Icons.list),
             label: 'All Tasks',
           ),
-          const NavigationDestination(
-            icon: Icon(Icons.bar_chart_outlined),
-            selectedIcon: Icon(Icons.bar_chart),
+          NavigationDestination(
+            icon: _withNewLevelDot(Icons.bar_chart_outlined),
+            selectedIcon: _withNewLevelDot(Icons.bar_chart),
             label: 'Stats',
           ),
         ],
