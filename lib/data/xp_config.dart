@@ -51,6 +51,10 @@ typedef RecentWin = ({String taskName, bool finished, int xp, String date});
 /// [date] is the day it was started, in YYYY-MM-DD format.
 typedef RecentStart = ({String taskName, int xp, String date});
 
+/// The XP of one week, as charted on the Stats tab. [dailyXp] has 7 entries,
+/// Monday first. [activeDays] counts the days with at least one XP event.
+typedef WeekXp = ({DateTime monday, List<int> dailyXp, int activeDays});
+
 /// The three class paths a user can choose from.
 enum RankClass {
   warrior,

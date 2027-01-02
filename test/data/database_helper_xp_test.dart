@@ -168,52 +168,27 @@ void main() {
     });
   });
 
-  group('getXpForWeek', () {
-    // Baseline: returns 7-element list of daily XP sums
-    test('returns XP sums for each day of the week', () async {
-      // 2026-03-30 is Monday
-      await db.insertXpEvent(
-        eventType: XpEventType.taskComplete,
-        xpAmount: 20,
-        date: '2026-03-30', // Monday
-      );
-      await db.insertXpEvent(
-        eventType: XpEventType.workedOn,
-        xpAmount: 10,
-        date: '2026-03-30', // Monday again
-      );
-      await db.insertXpEvent(
-        eventType: XpEventType.taskComplete,
-        xpAmount: 20,
-        date: '2026-04-02', // Thursday
-      );
-      final week = await db.getXpForWeek('2026-03-30');
-      expect(week.length, 7);
-      expect(week[0], 30); // Monday: 20+10
-      expect(week[3], 20); // Thursday
-      expect(week[1], 0); // Tuesday: nothing
+  group('getXpByDay', () {
+    test('sums the XP of each day, oldest day first', () async {
+      for (final (date, eventType, xp) in [
+        ('2026-04-02', XpEventType.workedOn, 20),
+        ('2026-03-30', XpEventType.taskComplete, 20),
+        ('2026-03-30', XpEventType.workedOn, 10),
+      ]) {
+        await db.insertXpEvent(
+          eventType: eventType,
+          xpAmount: xp,
+          date: date,
+        );
+      }
+
+      final xpByDay = await db.getXpByDay();
+      expect(xpByDay, {'2026-03-30': 30, '2026-04-02': 20});
+      expect(xpByDay.keys.first, '2026-03-30');
     });
 
-    // Edge case: empty week returns all zeros
-    test('returns all zeros for week with no events', () async {
-      final week = await db.getXpForWeek('2026-03-30');
-      expect(week, List.filled(7, 0));
-    });
-
-    // Edge case: events outside the week are excluded
-    test('excludes events outside the week range', () async {
-      await db.insertXpEvent(
-        eventType: XpEventType.taskComplete,
-        xpAmount: 20,
-        date: '2026-03-29', // Sunday before the week
-      );
-      await db.insertXpEvent(
-        eventType: XpEventType.taskComplete,
-        xpAmount: 20,
-        date: '2026-04-06', // Monday of next week
-      );
-      final week = await db.getXpForWeek('2026-03-30');
-      expect(week, List.filled(7, 0));
+    test('is empty without XP events', () async {
+      expect(await db.getXpByDay(), isEmpty);
     });
   });
 
@@ -333,35 +308,6 @@ void main() {
       }
       final started = await db.getRecentlyStarted(limit: 3);
       expect(started.map((s) => s.taskName), ['Task 4', 'Task 3', 'Task 2']);
-    });
-  });
-
-  group('getWeekActiveDays', () {
-    // Baseline: counts distinct active days in a week
-    test('counts distinct active days', () async {
-      await db.insertXpEvent(
-        eventType: XpEventType.taskComplete,
-        xpAmount: 20,
-        date: '2026-03-30', // Monday
-      );
-      await db.insertXpEvent(
-        eventType: XpEventType.workedOn,
-        xpAmount: 10,
-        date: '2026-03-30', // Monday (duplicate day)
-      );
-      await db.insertXpEvent(
-        eventType: XpEventType.taskComplete,
-        xpAmount: 20,
-        date: '2026-04-01', // Wednesday
-      );
-      final count = await db.getWeekActiveDays('2026-03-30');
-      expect(count, 2); // Monday and Wednesday
-    });
-
-    // Edge case: no events = 0
-    test('returns 0 for week with no events', () async {
-      final count = await db.getWeekActiveDays('2026-03-30');
-      expect(count, 0);
     });
   });
 
